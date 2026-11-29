@@ -22,6 +22,10 @@
         # accel-speed = 0.0;
         accel-speed = -0.5;
       }
+      {
+        match.name = "GAOMON Gaomon Tablet Pen";
+        output.name = "left";
+      }
     ];
   };
 }
