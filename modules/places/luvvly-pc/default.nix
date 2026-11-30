@@ -24,6 +24,7 @@
 
       self.nixosModules.gaming
       self.nixosModules.minecraft
+      self.nixosModules.osu
 
       self.nixosModules.development
 
