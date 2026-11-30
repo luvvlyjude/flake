@@ -36,6 +36,7 @@
       self.homeModules.desktop
 
       self.homeModules.gaming
+      self.homeModules.osu
 
       self.homeModules.development
 
