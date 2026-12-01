@@ -8,7 +8,9 @@
     { pkgs, ... }:
     {
       home.packages = [
-        pkgs.osu-lazer-bin
+        (pkgs.osu-lazer-bin.override {
+          nativeWayland = true;
+        })
       ];
     };
 }
