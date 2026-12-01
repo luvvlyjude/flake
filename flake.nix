@@ -9,6 +9,11 @@
 
     crane.url = "github:ipetkov/crane";
 
+    legal-mods = {
+      url = "github:Minecraft-Java-Edition-Speedrunning/legal-mods";
+      flake = false;
+    };
+
     # source only, for pkgs/ninjabrain-box (see ./overlays)
     ktrompfl = {
       url = "github:Ktrompfl/nix-config";
@@ -80,6 +85,11 @@
 
     mcsr-nixos = {
       url = "https://git.uku3lig.net/luvvlyjude/mcsr-nixos/archive/tmpfs-symlink.tar.gz";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    nixcraft = {
+      url = "github:loystonpais/nixcraft";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 

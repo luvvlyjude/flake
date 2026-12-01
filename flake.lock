@@ -122,6 +122,27 @@
         "type": "github"
       }
     },
+    "flake-parts_3": {
+      "inputs": {
+        "nixpkgs-lib": [
+          "nixcraft",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1765835352,
+        "narHash": "sha256-XswHlK/Qtjasvhd1nOa1e8MgZ8GS//jBoTqWtrS1Giw=",
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "rev": "a34fae9c08a15ad73f295041fec82323541400a9",
+        "type": "github"
+      },
+      "original": {
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "type": "github"
+      }
+    },
     "home-manager": {
       "inputs": {
         "nixpkgs": [
@@ -159,6 +180,21 @@
       }
     },
     "import-tree": {
+      "locked": {
+        "lastModified": 1788467110,
+        "narHash": "sha256-ljEMTXP/rH0tOvDzc9gzwww6KcHRPRnEHzd9lK48V7s=",
+        "owner": "denful",
+        "repo": "import-tree",
+        "rev": "eb1b52eaecc57f7c136d07ae8a93e724dfecac46",
+        "type": "github"
+      },
+      "original": {
+        "owner": "denful",
+        "repo": "import-tree",
+        "type": "github"
+      }
+    },
+    "import-tree_2": {
       "locked": {
         "lastModified": 1788467110,
         "narHash": "sha256-ljEMTXP/rH0tOvDzc9gzwww6KcHRPRnEHzd9lK48V7s=",
@@ -259,6 +295,22 @@
         "type": "github"
       }
     },
+    "legal-mods": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1791591392,
+        "narHash": "sha256-5njfWagNl+pSIFLbH0A2ixbAdhC/PqGUely4RTF3Lhg=",
+        "owner": "Minecraft-Java-Edition-Speedrunning",
+        "repo": "legal-mods",
+        "rev": "db485741018725007e7625292bc6904d6803d08f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Minecraft-Java-Edition-Speedrunning",
+        "repo": "legal-mods",
+        "type": "github"
+      }
+    },
     "llm-agents": {
       "inputs": {
         "bun2nix": "bun2nix",
@@ -297,6 +349,29 @@
       "original": {
         "type": "tarball",
         "url": "https://git.uku3lig.net/luvvlyjude/mcsr-nixos/archive/tmpfs-symlink.tar.gz"
+      }
+    },
+    "nixcraft": {
+      "inputs": {
+        "flake-parts": "flake-parts_3",
+        "import-tree": "import-tree_2",
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "sources": "sources"
+      },
+      "locked": {
+        "lastModified": 1796031011,
+        "narHash": "sha256-nsSUtdx0DqIWHd3Ju5/fvSOnZnf9tvd356I/ix2Omzc=",
+        "owner": "loystonpais",
+        "repo": "nixcraft",
+        "rev": "607cb8d05a8ff44a08518d4310947672bcf8077f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "loystonpais",
+        "repo": "nixcraft",
+        "type": "github"
       }
     },
     "nixpkgs": {
@@ -360,8 +435,10 @@
         "jay-screenshot": "jay-screenshot",
         "jay-tray-item": "jay-tray-item",
         "ktrompfl": "ktrompfl",
+        "legal-mods": "legal-mods",
         "llm-agents": "llm-agents",
         "mcsr-nixos": "mcsr-nixos",
+        "nixcraft": "nixcraft",
         "nixpkgs": "nixpkgs_2",
         "ponytail": "ponytail",
         "rust-overlay": "rust-overlay",
@@ -408,6 +485,23 @@
       "original": {
         "owner": "Mic92",
         "repo": "sops-nix",
+        "type": "github"
+      }
+    },
+    "sources": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796015199,
+        "narHash": "sha256-6i2FMz0CUUQ2NaHJOsbeMtv7WTcxqbuGPE2VXAiTP4g=",
+        "owner": "loystonpais",
+        "repo": "minecraft-sources",
+        "rev": "e2882eb8698351c9c04cc3eea2500681bacbf6fb",
+        "type": "github"
+      },
+      "original": {
+        "owner": "loystonpais",
+        "ref": "nixcraft",
+        "repo": "minecraft-sources",
         "type": "github"
       }
     },

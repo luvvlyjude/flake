@@ -1,0 +1,115 @@
+{ inputs, ... }:
+{
+  flake.homeModules.nixcraft =
+    {
+      config,
+      lib,
+      pkgs,
+      ...
+    }:
+    let
+      # get a mod file from a name and version range
+      # fetch external mod file if the file is .json
+      mkLegalMod =
+        name: versionRange:
+        let
+          dir = "${inputs.legal-mods}/legal-mods/${name}/${versionRange}";
+          file = "${dir}/${builtins.head (builtins.attrNames (builtins.readDir dir))}";
+          json = builtins.fromJSON (builtins.readFile file);
+        in
+        if lib.hasSuffix ".json" file then
+          pkgs.fetchurl {
+            url = json.link;
+            sha512 = json.hash;
+          }
+        else
+          file;
+
+      commonLegalMCSRMods = [
+        (mkLegalMod "antigone" "1.16.1")
+        (mkLegalMod "antiresourcereload" "1.16.1")
+        (mkLegalMod "atum" "1.16-1.16.1")
+        (mkLegalMod "chunkumulator" "1.16-1.16.1")
+        (mkLegalMod "extra-options" "1.16-1.16.1")
+        (mkLegalMod "fast_reset" "1.16-1.16.5")
+        (mkLegalMod "forceport" "1.14-1.21.8")
+        (mkLegalMod "hermes" "1.16.1")
+        (mkLegalMod "hermes-core" "1.0+")
+        (mkLegalMod "krypton" "1.15-1.16.1")
+        (mkLegalMod "lazydfu" "1.14-1.18.2")
+        (mkLegalMod "lazystronghold" "1.16.1")
+        (mkLegalMod "lithium" "1.16.1")
+        (mkLegalMod "sodium" "1.16.1")
+        (mkLegalMod "speedrunapi" "1.16-1.16.1")
+        (mkLegalMod "speedrunigt" "1.16.1")
+        (mkLegalMod "standardsettings" "1.16-1.16.1")
+        (mkLegalMod "starlight" "1.16-1.16.5")
+        (mkLegalMod "state-output" "1.16-1.18.1")
+        (mkLegalMod "voyager" "1.14-1.16.5")
+        (mkLegalMod "worldpreview" "1.16-1.16.1")
+      ];
+    in
+    {
+      imports = [
+        inputs.nixcraft.homeModules.default
+      ];
+
+      nixcraft = {
+        enable = true;
+
+        client = {
+          shared = {
+            desktopEntry.enable = true;
+            fabricLoader.enable = true;
+            waywall.enable = true;
+            useDiscreteGPU = true;
+
+            account = {
+              username = "luvvlyjude";
+              uuid = "c4c1f710-f754-4223-848d-91d2f1725c51";
+            };
+
+            files."screenshots".source =
+              config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/Pictures/Screenshots/Minecraft";
+
+            java = {
+              package = inputs.mcsr-nixos.packages.${pkgs.stdenv.hostPlatform.system}.graalvm-21;
+              D."org.lwjgl.glfw.libname" = lib.mkForce "${pkgs.glfw-mcsr}/lib/libglfw.so";
+              minMemory = 4096;
+              maxMemory = 4096;
+              extraArguments = [
+                "-XX:+UseZGC"
+                "-XX:+AlwaysPreTouch"
+                "-Dgraal.TuneInlinerExploration=1"
+                "-XX:NmethodSweepActivity=1"
+              ];
+            };
+          };
+
+          instances = {
+            seedqueue = {
+              version = "1.16.1";
+              java = {
+                minMemory = 10240;
+                maxMemory = 12288;
+              };
+              mods = commonLegalMCSRMods ++ [
+                (mkLegalMod "glacier" "1.16.1")
+                (mkLegalMod "seedqueue" "1.16.1")
+              ];
+            };
+
+            ranked = {
+              version = "1.16.1";
+              mods = commonLegalMCSRMods ++ [
+                (pkgs.fetchurl {
+                  url = "https://cdn.modrinth.com/data/I9W1u5Ac/versions/Uppa2nGO/mcsrranked-6.0.12.jar";
+                  hash = "sha256-88U8h4jTG7hlugNPoKIawHWB07365RsevulblCatrE0=";
+                })
+              ];
+            };
+          };
+        };
+      };
+    };
+}

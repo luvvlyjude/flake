@@ -14,6 +14,7 @@
     imports = [
       self.homeModules.modcheck
       self.homeModules.ninjabrainBot
+      self.homeModules.nixcraft
       self.homeModules.prismlauncher
       self.homeModules.waywall
     ];
