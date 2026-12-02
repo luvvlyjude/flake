@@ -6,10 +6,22 @@
     programs.discord = {
       enable = true;
 
-      package = pkgs.discord.override {
-        enableAutoscroll = true;
-        withTTS = false;
-      };
+      package =
+        let
+          discord = pkgs.discord.override {
+            enableAutoscroll = true;
+            withTTS = false;
+          };
+        in
+        discord.override {
+          # 1.0.171 dropped the legacy module updater; drop once nixpkgs#596428 reaches the pin
+          unwrappedDiscord = discord.unwrappedDiscord.overrideAttrs (old: {
+            postInstall = (old.postInstall or "") + ''
+              sed -i "1a \"disableUpdater\": true, \"localModulesRoot\": \"$out/opt/Discord/modules\"," \
+                $out/opt/Discord/resources/build_info.json
+            '';
+          });
+        };
     };
 
     # discord rewrites this at runtime and hm bitches when it's in the way
