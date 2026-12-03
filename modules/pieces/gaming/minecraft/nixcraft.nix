@@ -8,6 +8,8 @@
       ...
     }:
     let
+      screenshotsDir = "${config.home.homeDirectory}/Pictures/Screenshots/Minecraft";
+
       # get a mod file from a name and version range
       # fetch external mod file if the file is .json
       mkLegalMod =
@@ -54,6 +56,8 @@
         inputs.nixcraft.homeModules.default
       ];
 
+      systemd.user.tmpfiles.rules = [ "d ${screenshotsDir} 0755 - - -" ];
+
       nixcraft = {
         enable = true;
 
@@ -69,8 +73,7 @@
               uuid = "c4c1f710-f754-4223-848d-91d2f1725c51";
             };
 
-            files."screenshots".source =
-              config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/Pictures/Screenshots/Minecraft";
+            files."screenshots".source = config.lib.file.mkOutOfStoreSymlink screenshotsDir;
 
             java = {
               package = inputs.mcsr-nixos.packages.${pkgs.stdenv.hostPlatform.system}.graalvm-21;
