@@ -71,6 +71,7 @@
             account = {
               username = "luvvlyjude";
               uuid = "c4c1f710-f754-4223-848d-91d2f1725c51";
+              offline = false;
             };
 
             files."screenshots".source = config.lib.file.mkOutOfStoreSymlink screenshotsDir;
