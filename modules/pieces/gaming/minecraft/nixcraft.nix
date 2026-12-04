@@ -26,30 +26,6 @@
           }
         else
           file;
-
-      commonLegalMCSRMods = [
-        (mkLegalMod "antigone" "1.16.1")
-        (mkLegalMod "antiresourcereload" "1.16.1")
-        (mkLegalMod "atum" "1.16-1.16.1")
-        (mkLegalMod "chunkumulator" "1.16-1.16.1")
-        (mkLegalMod "extra-options" "1.16-1.16.1")
-        (mkLegalMod "fast_reset" "1.16-1.16.5")
-        (mkLegalMod "forceport" "1.14-1.21.8")
-        (mkLegalMod "hermes" "1.16.1")
-        (mkLegalMod "hermes-core" "1.0+")
-        (mkLegalMod "krypton" "1.15-1.16.1")
-        (mkLegalMod "lazydfu" "1.14-1.18.2")
-        (mkLegalMod "lazystronghold" "1.16.1")
-        (mkLegalMod "lithium" "1.16.1")
-        (mkLegalMod "sodium" "1.16.1")
-        (mkLegalMod "speedrunapi" "1.16-1.16.1")
-        (mkLegalMod "speedrunigt" "1.16.1")
-        (mkLegalMod "standardsettings" "1.16-1.16.1")
-        (mkLegalMod "starlight" "1.16-1.16.5")
-        (mkLegalMod "state-output" "1.16-1.18.1")
-        (mkLegalMod "voyager" "1.14-1.16.5")
-        (mkLegalMod "worldpreview" "1.16-1.16.1")
-      ];
     in
     {
       imports = [
@@ -68,13 +44,27 @@
             waywall.enable = true;
             useDiscreteGPU = true;
 
+            enableMangoHud = true;
+            envVars.MANGOHUD_CONFIG = "fps_limit=300,no_display";
+            jemalloc.enable = true;
+
+            launchPrefix.gamemode = {
+              command = [ "${pkgs.gamemode}/bin/gamemoderun" ];
+              priority = 700;
+              separator = null;
+            };
+
             account = {
               username = "luvvlyjude";
               uuid = "c4c1f710-f754-4223-848d-91d2f1725c51";
               offline = false;
             };
 
-            files."screenshots".source = config.lib.file.mkOutOfStoreSymlink screenshotsDir;
+            optionsTxt = {
+              skipMultiplayerWarning = true;
+              syncChunkWrites = false;
+              tutorialStep = "none";
+            };
 
             java = {
               package = inputs.mcsr-nixos.packages.${pkgs.stdenv.hostPlatform.system}.graalvm-21;
@@ -88,16 +78,66 @@
                 "-XX:NmethodSweepActivity=1"
               ];
             };
+
+            files = {
+              "screenshots".source = config.lib.file.mkOutOfStoreSymlink screenshotsDir;
+            }
+            //
+              lib.mapAttrs
+                (_: source: {
+                  inherit source;
+                  method = "copy";
+                })
+                {
+                  "config/mcsr/extra-options.json" = ./mc-config-files/extra-options.json;
+                  "config/mcsr/sodium.json" = ./mc-config-files/sodium.json;
+                  "config/mcsr/standardsettings.json" = ./mc-config-files/standardsettings.json;
+                  "config/mcsr/worldpreview.json" = ./mc-config-files/worldpreview.json;
+                  "hotbar.nbt" =
+                    pkgs.runCommand "hotbar.nbt" { nativeBuildInputs = [ pkgs.python3Packages.nbtlib ]; }
+                      ''
+                        nbt -w "$(< ${./mc-config-files/hotbar.snbt})" --plain $out
+                      '';
+                };
+
+            mods = [
+              (mkLegalMod "antigone" "1.16.1")
+              (mkLegalMod "antiresourcereload" "1.16.1")
+              (mkLegalMod "atum" "1.16-1.16.1")
+              (mkLegalMod "chunkumulator" "1.16-1.16.1")
+              (mkLegalMod "extra-options" "1.16-1.16.1")
+              (mkLegalMod "fast_reset" "1.16-1.16.5")
+              (mkLegalMod "forceport" "1.14-1.21.8")
+              (mkLegalMod "hermes" "1.16.1")
+              (mkLegalMod "hermes-core" "1.0+")
+              (mkLegalMod "krypton" "1.15-1.16.1")
+              (mkLegalMod "lazydfu" "1.14-1.18.2")
+              (mkLegalMod "lazystronghold" "1.16.1")
+              (mkLegalMod "lithium" "1.16.1")
+              (mkLegalMod "sodium" "1.16.1")
+              (mkLegalMod "speedrunapi" "1.16-1.16.1")
+              (mkLegalMod "speedrunigt" "1.16.1")
+              (mkLegalMod "standardsettings" "1.16-1.16.1")
+              (mkLegalMod "starlight" "1.16-1.16.5")
+              (mkLegalMod "state-output" "1.16-1.18.1")
+              (mkLegalMod "voyager" "1.14-1.16.5")
+              (mkLegalMod "worldpreview" "1.16-1.16.1")
+            ];
           };
 
           instances = {
             seedqueue = {
               version = "1.16.1";
+              waywall.profile = "seedqueue";
+              files."config/mcsr/seedqueue.json" = {
+                source = ./mc-config-files/seedqueue.json;
+                method = "copy";
+              };
               java = {
                 minMemory = 10240;
                 maxMemory = 12288;
               };
-              mods = commonLegalMCSRMods ++ [
+              mods = [
                 (mkLegalMod "glacier" "1.16.1")
                 (mkLegalMod "seedqueue" "1.16.1")
               ];
@@ -105,7 +145,8 @@
 
             ranked = {
               version = "1.16.1";
-              mods = commonLegalMCSRMods ++ [
+              waywall.profile = "ranked";
+              mods = [
                 (pkgs.fetchurl {
                   url = "https://cdn.modrinth.com/data/I9W1u5Ac/versions/Uppa2nGO/mcsrranked-6.0.12.jar";
                   hash = "sha256-88U8h4jTG7hlugNPoKIawHWB07365RsevulblCatrE0=";

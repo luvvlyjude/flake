@@ -1,0 +1,23 @@
+{
+  ".apiVersion": "2.2+1.16-1.16.1",
+  ".modVersion": "2.5.1+1.16.1",
+  ".dataVersion": 0,
+  "quality:enableVignette": false,
+  "advanced:maxChunkThreads": 0,
+  "advanced:targetChunkThreads": 0,
+  "advanced:initialChunkThreads": 0,
+  "advanced:quickThreadCreationInterval": 100,
+  "advanced:slowThreadCreationInterval": 1000,
+  "advanced:useChunkMultidraw": true,
+  "advanced:useBlockFaceCulling": true,
+  "advanced:useCompactVertexFormat": true,
+  "advanced:useFogOcclusion": true,
+  "advanced:useEntityCulling": false,
+  "advanced:useParticleCulling": true,
+  "advanced:animateOnlyVisibleTextures": true,
+  "advanced:allowDirectMemoryAccess": true,
+  "advanced:ignoreDriverBlacklist": false,
+  "speedrun:usePlanarFog": true,
+  "speedrun:showEntityCulling": false,
+  "speedrun:showFogOcclusion": false
+}
