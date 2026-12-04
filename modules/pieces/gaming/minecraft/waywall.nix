@@ -7,27 +7,32 @@
       users.users.${config.luvvly.username}.extraGroups = [ "input" ];
     };
 
-  flake.homeModules.waywall = {
-    imports = [ inputs.mcsr-nixos.homeManagerModules.waywall ];
+  flake.homeModules.waywall =
+    { config, pkgs, ... }:
+    {
+      imports = [ inputs.mcsr-nixos.homeManagerModules.waywall ];
 
-    programs.waywall = {
-      enable = true;
-      config = {
-        # TODO: check out waywork, it looks rly good for config
-        # enableWaywork = true;
-        # TODO: use this stuff instead of home-manager linking
-        # files = {
-        # };
-        # programs {
-        # };
-        source = ./waywall-config/init.lua;
+      # programs.waywall = {
+      #   enable = true;
+      #   config = {
+      #     # TODO: check out waywork, it looks rly good for config
+      #     # enableWaywork = true;
+      #     # TODO: use this stuff instead of home-manager linking
+      #     # files = {
+      #     # };
+      #     # programs {
+      #     # };
+      #   };
+      # };
+
+      home.packages = [
+        pkgs.waywall
+      ];
+
+      home.file = {
+        # live-editable while tuning; back to ./waywall-config when settled
+        ".config/waywall".source =
+          config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/Projects/flake/modules/pieces/gaming/minecraft/waywall-config";
       };
     };
-
-    home.file = {
-      ".config/waywall" = {
-        source = ./waywall-config;
-      };
-    };
-  };
 }
