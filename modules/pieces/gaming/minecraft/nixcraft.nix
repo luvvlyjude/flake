@@ -39,25 +39,34 @@
 
         client = {
           shared = {
+            binEntry.enable = true;
             desktopEntry.enable = true;
             fabricLoader.enable = true;
             waywall.enable = true;
             useDiscreteGPU = true;
 
+            account = {
+              username = "luvvlyjude";
+              uuid = "c4c1f710-f754-4223-848d-91d2f1725c51";
+              offline = false;
+            };
+
             enableMangoHud = true;
             envVars.MANGOHUD_CONFIG = "fps_limit=300,no_display";
             jemalloc.enable = true;
+
+            runtimePrograms = [
+              pkgs.jay
+              pkgs.jq
+              pkgs.procps
+              pkgs.ydotool
+              pkgs.ninjabrain-bot
+            ];
 
             launchPrefix.gamemode = {
               command = [ "${pkgs.gamemode}/bin/gamemoderun" ];
               priority = 700;
               separator = null;
-            };
-
-            account = {
-              username = "luvvlyjude";
-              uuid = "c4c1f710-f754-4223-848d-91d2f1725c51";
-              offline = false;
             };
 
             optionsTxt = {

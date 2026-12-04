@@ -2,14 +2,14 @@
   ".apiVersion": "2.2+1.16-1.16.1",
   ".modVersion": "1.8+1.16.1",
   ".dataVersion": 0,
-  "maxCapacity": 0,
-  "maxConcurrently": 0,
-  "maxConcurrently_onWall": 4,
-  "maxWorldGenerationPercentage": 100,
+  "maxCapacity": 30,
+  "maxConcurrently": 3,
+  "maxConcurrently_onWall": 9,
+  "maxWorldGenerationPercentage": 20,
   "resumeOnFilledQueue": false,
   "useWall": true,
-  "rows": 2,
-  "columns": 2,
+  "rows": 3,
+  "columns": 3,
   "simulatedWindowSize": {
     "width": 3840,
     "height": 2160
@@ -17,18 +17,18 @@
   "resetCooldown": 150,
   "showPauseMenu": false,
   "waitForPreviewSetup": true,
-  "bypassWall": false,
-  "smartSwitch": false,
+  "bypassWall": true,
+  "smartSwitch": true,
   "soundVolume": 100,
-  "wallFPS": 60,
-  "previewFPS": 15,
-  "preparingPreviews": -1,
+  "wallFPS": 90,
+  "previewFPS": 30,
+  "preparingPreviews": 9,
   "freezeLockedPreviews": false,
   "reduceLevelList": true,
   "benchmarkResets": 1000,
   "chunkMapFreezing": -1,
   "checkMinMemory": true,
-  "showAdvancedSettings": false,
+  "showAdvancedSettings": true,
   "seedQueueThreadPriority": 5,
   "serverThreadPriority": 4,
   "backgroundExecutorThreads": 0,
@@ -41,19 +41,31 @@
   "useWatchdog": false,
   "showChunkMaps": false,
   "keyBindings": {
-    "seedqueue.key.play": "key.keyboard.r",
-    "seedqueue.key.focusReset": "key.keyboard.f",
-    "seedqueue.key.reset": "key.keyboard.e",
-    "seedqueue.key.lock": "key.keyboard.l",
-    "seedqueue.key.resetAll": "key.keyboard.t",
+    "seedqueue.key.play": "key.keyboard.w",
+    "seedqueue.key.focusReset": "key.keyboard.t",
+    "seedqueue.key.reset": "key.mouse.right",
+    "seedqueue.key.lock": "key.mouse.left",
+    "seedqueue.key.resetAll": "key.keyboard.space",
     "seedqueue.key.resetColumn": "key.keyboard.unknown",
     "seedqueue.key.resetRow": "key.keyboard.unknown",
-    "seedqueue.key.playNextLock": "key.keyboard.unknown",
+    "seedqueue.key.playNextLock": "key.keyboard.r",
     "seedqueue.key.resetLastLock": "key.keyboard.unknown",
     "seedqueue.key.scheduleJoin": "key.keyboard.unknown",
     "seedqueue.key.scheduleAll": "key.keyboard.unknown",
-    "seedqueue.key.startBenchmark": "key.keyboard.unknown",
-    "seedqueue.key.cancelBenchmark": "key.keyboard.unknown",
+    "seedqueue.key.startBenchmark": {
+      "primary": "key.keyboard.b",
+      "secondary": [],
+      "blocking": [
+        "key.keyboard.left.shift"
+      ]
+    },
+    "seedqueue.key.cancelBenchmark": {
+      "primary": "key.keyboard.b",
+      "secondary": [
+        "key.keyboard.left.shift"
+      ],
+      "blocking": []
+    },
     "seedqueue.key.quitWall": "key.keyboard.escape"
   }
 }
