@@ -1,0 +1,8 @@
+--- a/waywall/server/gl.c
++++ b/waywall/server/gl.c
+@@ -784,2 +784,5 @@ void
+ server_gl_swap_buffers(struct server_gl *gl) {
++    // Fixes mirrors flickering at high FPS on NVIDIA.
++    glFinish();
++
+     // HACK: NVIDIA bug workaround. Check git blame for details.

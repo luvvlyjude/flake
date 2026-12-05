@@ -42,7 +42,15 @@
             binEntry.enable = true;
             desktopEntry.enable = true;
             fabricLoader.enable = true;
-            waywall.enable = true;
+            waywall = {
+              enable = true;
+              # Fixes mirror flicker at high fps on NVIDIA; costs ~9% fps while a mirror shows
+              package = pkgs.waywall.overrideAttrs (old: {
+                patches = (old.patches or [ ]) ++ [
+                  ./waywall-patches/glfinish.patch
+                ];
+              });
+            };
             useDiscreteGPU = true;
 
             account = {

@@ -8,7 +8,7 @@
     };
 
   flake.homeModules.waywall =
-    { config, pkgs, ... }:
+    { config, ... }:
     {
       imports = [ inputs.mcsr-nixos.homeManagerModules.waywall ];
 
@@ -25,9 +25,7 @@
       #   };
       # };
 
-      home.packages = [
-        pkgs.waywall
-      ];
+      home.packages = [ config.nixcraft.client.shared.waywall.package ];
 
       home.file = {
         # live-editable while tuning; back to ./waywall-config when settled
