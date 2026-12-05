@@ -55,6 +55,15 @@
                   ./waywall-patches/0006-scene-draw-into-the-game-buffer-when-it-fills-the-wi.patch
                   ./waywall-patches/0007-scene-composite-the-whole-frame-when-the-game-is-sma.patch
                   ./waywall-patches/0008-scene-draw-floating-views-itself.patch
+                  ./waywall-patches/0009-scene-draw-the-cursor-itself.patch
+                  ./waywall-patches/0010-perf-skip-idle-GL-work-and-unneeded-fence-exports.patch
+                  ./waywall-patches/0011-cursor-load-the-Xcursor-theme-at-the-host-s-buffer-s.patch
+                ];
+                # 0009 loads the cursor image with libXcursor
+                buildInputs = old.buildInputs ++ [
+                  pkgs.libx11
+                  pkgs.libxcursor
+                  pkgs.xorgproto
                 ];
               });
             };

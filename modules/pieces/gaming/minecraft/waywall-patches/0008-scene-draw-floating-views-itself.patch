@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Fri, 4 Dec 2026 22:48:35 -0800
-Subject: [PATCH 8/8] scene: draw floating views itself
+Subject: [PATCH 08/11] scene: draw floating views itself
 
 A visible Ninjabrain Bot window is a host subsurface above the game, which
 blocks direct scanout in both the in-place and composite paths. Import the
@@ -10,18 +10,20 @@ with the configured opacity, then stack the host subsurface out of sight.
 
 Falls back to the host for a frame until the view's contents are imported.
 ---
- include/scene.h          |   1 +
+ include/scene.h          |   3 +-
  include/server/gl.h      |  14 ++++
  include/server/surface.h |   1 +
+ include/server/ui.h      |   1 +
  include/server/wl_shm.h  |   4 ++
- waywall/scene.c          | 101 +++++++++++++++++++++++++----
+ waywall/scene.c          | 109 +++++++++++++++++++++++++------
  waywall/server/gl.c      | 134 +++++++++++++++++++++++++++++++++++++--
  waywall/server/surface.c |   1 +
+ waywall/server/ui.c      |   5 ++
  waywall/server/wl_shm.c  |  31 +++++++++
- 8 files changed, 271 insertions(+), 16 deletions(-)
+ 10 files changed, 279 insertions(+), 24 deletions(-)
 
 diff --git a/include/scene.h b/include/scene.h
-index bc6e123..871c116 100644
+index bc6e123..aaff439 100644
 --- a/include/scene.h
 +++ b/include/scene.h
 @@ -13,6 +13,7 @@
@@ -32,6 +34,15 @@ index bc6e123..871c116 100644
      SCENE_STACK_COMPOSITE,
  };
  
+@@ -60,7 +61,7 @@ struct scene {
+ 
+     struct {
+         enum scene_stack mode;
+-        int num_views; // visible views when last restacked
++        uint32_t views_generation; // server_ui.views_generation when last restacked
+     } stack;
+ 
+     struct wl_listener on_gl_frame;
 diff --git a/include/server/gl.h b/include/server/gl.h
 index 7f31e9b..aff41d7 100644
 --- a/include/server/gl.h
@@ -76,6 +87,18 @@ index fa27f3e..6bbc70d 100644
  
      int acquire_fence; // sync_file for the committed buffer's acquire point, or -1
      struct wp_linux_drm_syncobj_surface_v1 *syncobj_remote; // host explicit sync object, if any
+diff --git a/include/server/ui.h b/include/server/ui.h
+index 7fa27b1..af1749f 100644
+--- a/include/server/ui.h
++++ b/include/server/ui.h
+@@ -36,6 +36,7 @@ struct server_ui {
+     bool mapped, configured, resize, fullscreen;
+ 
+     struct wl_list views; // server_view.link
++    uint32_t views_generation; // bumped when a view subsurface is created, destroyed or recentered
+ 
+     struct {
+         struct wl_signal close;        // data: nullptr
 diff --git a/include/server/wl_shm.h b/include/server/wl_shm.h
 index 301f46e..c7612ef 100644
 --- a/include/server/wl_shm.h
@@ -90,7 +113,7 @@ index 301f46e..c7612ef 100644
 +bool server_shm_buffer_get(struct server_buffer *buffer, int *fd, int32_t *offset, int32_t *stride,
 +                           uint32_t *format);
 diff --git a/waywall/scene.c b/waywall/scene.c
-index ec6d962..bd994af 100644
+index ec6d962..e52b104 100644
 --- a/waywall/scene.c
 +++ b/waywall/scene.c
 @@ -1,5 +1,7 @@
@@ -101,7 +124,7 @@ index ec6d962..bd994af 100644
  #include "server/ui.h"
  #include "util/alloc.h"
  #include "util/debug.h"
-@@ -527,14 +529,78 @@ draw_objects_above(struct scene *scene) {
+@@ -527,33 +529,92 @@ draw_objects_above(struct scene *scene) {
  }
  
  static bool
@@ -126,9 +149,12 @@ index ec6d962..bd994af 100644
      }
 -    return false;
 +    return true;
-+}
-+
-+static void
+ }
+ 
+ static void
+-restack(struct scene *scene, enum scene_stack mode) {
+-    // Order the host subsurfaces so it only sees what waywall did not draw itself.
+-    int num_views = 0;
 +draw_views(struct scene *scene) {
 +    // The OpenGL context must be current.
 +
@@ -144,8 +170,10 @@ index ec6d962..bd994af 100644
 +    glBlendColor(0, 0, 0, opacity);
 +    glBlendFuncSeparate(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ZERO, GL_ONE);
 +
-+    struct server_view *view;
-+    wl_list_for_each (view, &scene->ui->views, link) {
+     struct server_view *view;
+     wl_list_for_each (view, &scene->ui->views, link) {
+-        if (view->subsurface) {
+-            num_views++;
 +        if (!view->subsurface || view->current.centered) {
 +            continue;
 +        }
@@ -176,23 +204,31 @@ index ec6d962..bd994af 100644
 +            gl_using_texture(GL_TEXTURE_2D, tex) {
 +                draw_vertex_list(&scene->shaders.data[0], 6);
 +            }
-+        }
-+    }
+         }
+     }
+-    if (mode == scene->stack.mode && num_views == scene->stack.num_views) {
 +
 +    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
 +    glUseProgram(0);
- }
- 
- static void
-@@ -554,6 +620,7 @@ restack(struct scene *scene, enum scene_stack mode) {
-     scene->stack.num_views = num_views;
++}
++
++static void
++restack(struct scene *scene, enum scene_stack mode) {
++    // Order the host subsurfaces so it only sees what waywall did not draw itself.
++    if (mode == scene->stack.mode && scene->ui->views_generation == scene->stack.views_generation) {
+         return;
+     }
+     scene->stack.mode = mode;
+-    scene->stack.num_views = num_views;
++    scene->stack.views_generation = scene->ui->views_generation;
  
      struct wl_surface *overlay = scene->gl->surface.remote;
 +    struct server_surface *game = scene->gl->capture.surface;
++    struct server_view *view;
      wl_list_for_each (view, &scene->ui->views, link) {
          if (!view->subsurface) {
              continue;
-@@ -569,6 +636,12 @@ restack(struct scene *scene, enum scene_stack mode) {
+@@ -569,6 +630,12 @@ restack(struct scene *scene, enum scene_stack mode) {
                  wl_subsurface_place_below(view->subsurface, overlay);
              }
              break;
@@ -205,7 +241,7 @@ index ec6d962..bd994af 100644
          case SCENE_STACK_COMPOSITE:
              // The overlay holds the whole frame, so it goes on top of everything.
              wl_subsurface_place_below(view->subsurface, overlay);
-@@ -617,6 +690,7 @@ draw_inplace(struct scene *scene) {
+@@ -617,6 +684,7 @@ draw_inplace(struct scene *scene) {
      // Objects with negative depth sit behind the game, which fills the window here, so they are
      // hidden and skipped.
      draw_objects_above(scene);
@@ -213,7 +249,7 @@ index ec6d962..bd994af 100644
  
      server_gl_inplace_end(scene->gl);
      return true;
-@@ -625,15 +699,12 @@ draw_inplace(struct scene *scene) {
+@@ -625,15 +693,12 @@ draw_inplace(struct scene *scene) {
  static bool
  composite_possible(struct scene *scene) {
      // The overlay can hold the whole frame when waywall can draw everything the host would: a
@@ -231,7 +267,7 @@ index ec6d962..bd994af 100644
      if (!scene->gl->capture.current) {
          return false;
      }
-@@ -688,16 +759,19 @@ static void
+@@ -688,16 +753,19 @@ static void
  draw_frame(struct scene *scene) {
      // The OpenGL context must be current.
  
@@ -254,7 +290,7 @@ index ec6d962..bd994af 100644
      if (composite != scene->composite.active) {
          server_gl_set_opaque(scene->gl, composite);
          scene->composite.active = composite;
-@@ -760,6 +834,9 @@ draw_frame(struct scene *scene) {
+@@ -760,6 +828,9 @@ draw_frame(struct scene *scene) {
      glDisable(GL_STENCIL_TEST);
  
      draw_objects_above(scene);
@@ -484,6 +520,29 @@ index 5922f60..568a540 100644
      wl_signal_emit_mutable(&surface->events.commit, surface);
  
      if (surface->pending.present & SURFACE_STATE_BUFFER) {
+diff --git a/waywall/server/ui.c b/waywall/server/ui.c
+index 77d97b8..fa45a48 100644
+--- a/waywall/server/ui.c
++++ b/waywall/server/ui.c
+@@ -597,6 +597,7 @@ server_view_commit(struct server_view *view) {
+ 
+     if (view->pending.present & VIEW_STATE_CENTERED) {
+         view->current.centered = view->pending.centered;
++        view->ui->views_generation++;
+ 
+         if (view->alpha_surface) {
+             wp_alpha_modifier_surface_v1_set_multiplier(
+@@ -625,6 +626,10 @@ server_view_commit(struct server_view *view) {
+         view->impl->set_size(view->impl_data, view->current.width, view->current.height);
+     }
+ 
++    if (visibility_changed) {
++        // New subsurfaces start on top, so the scene has to restack them.
++        view->ui->views_generation++;
++    }
+     if (visibility_changed && view->current.visible) {
+         ww_assert(!view->subsurface);
+ 
 diff --git a/waywall/server/wl_shm.c b/waywall/server/wl_shm.c
 index 5fddcc0..9f1079c 100644
 --- a/waywall/server/wl_shm.c

@@ -1,0 +1,464 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Fri, 4 Dec 2026 23:56:23 -0800
+Subject: [PATCH 09/11] scene: draw the cursor itself
+
+When waywall can draw the frame itself (in place or composite), it also draws its cursor and hides the host's, so the host keeps scanning the frame out instead of compositing a software cursor on top. The pixels come from libXcursor, since libwayland-cursor does not expose them.
+---
+ include/config/config.h  |   1 +
+ include/scene.h          |   9 ++++
+ include/server/cursor.h  |  14 ++++++
+ include/server/wl_seat.h |   1 +
+ meson.build              |   2 +
+ waywall/config/config.c  |   6 +++
+ waywall/scene.c          | 106 ++++++++++++++++++++++++++++++++++++++-
+ waywall/server/cursor.c  |  56 +++++++++++++++++++++
+ waywall/server/wl_seat.c |   5 ++
+ waywall/wrap.c           |   1 +
+ 10 files changed, 200 insertions(+), 1 deletion(-)
+
+diff --git a/include/config/config.h b/include/config/config.h
+index a065e88..f5f6a56 100644
+--- a/include/config/config.h
++++ b/include/config/config.h
+@@ -10,6 +10,7 @@ struct config {
+         bool debug;
+         bool jit;
+         bool tearing;
++        bool draw_cursor;
+     } experimental;
+ 
+     struct {
+diff --git a/include/scene.h b/include/scene.h
+index aaff439..0673f92 100644
+--- a/include/scene.h
++++ b/include/scene.h
+@@ -64,6 +64,15 @@ struct scene {
+         uint32_t views_generation; // server_ui.views_generation when last restacked
+     } stack;
+ 
++    struct {
++        unsigned int tex; // 0 if the last load failed
++        int32_t width, height, hotspot_x, hotspot_y;
++        uint32_t generation; // server_cursor.generation when loaded
++        int size;            // requested xcursor size when loaded
++        bool enabled;        // experimental.draw_cursor
++        bool drawn;          // drawn into this frame
++    } cursor;
++
+     struct wl_listener on_gl_frame;
+ };
+ 
+diff --git a/include/server/cursor.h b/include/server/cursor.h
+index 79ee2ac..b4fa6d6 100644
+--- a/include/server/cursor.h
++++ b/include/server/cursor.h
+@@ -12,6 +12,8 @@ struct server_cursor {
+     struct wl_surface *surface;
+     uint32_t last_enter;
+     bool show;
++    bool drawn;          // waywall draws the cursor into its frames, so the host's stays hidden
++    uint32_t generation; // bumped on every config change
+ 
+     struct wp_cursor_shape_device_v1 *shape_device;
+ 
+@@ -32,12 +34,24 @@ struct server_cursor_config {
+         } xcursor;
+         enum wp_cursor_shape_device_v1_shape shape;
+     } data;
++
++    // Xcursor lookup for when waywall draws the cursor itself.
++    char *theme, *icon;
++    int size;
++};
++
++struct server_cursor_pixels {
++    int32_t width, height, hotspot_x, hotspot_y;
++    uint32_t *data; // premultiplied ARGB, native endian
+ };
+ 
+ struct server_cursor *server_cursor_create(struct server *server, struct config *cfg);
+ void server_cursor_destroy(struct server_cursor *cursor);
+ void server_cursor_hide(struct server_cursor *cursor);
+ void server_cursor_show(struct server_cursor *cursor);
++void server_cursor_set_drawn(struct server_cursor *cursor, bool drawn);
++bool server_cursor_load_pixels(struct server_cursor *cursor, int size,
++                               struct server_cursor_pixels *out);
+ void server_cursor_use_config(struct server_cursor *cursor, struct server_cursor_config *config);
+ 
+ struct server_cursor_config *server_cursor_config_create(struct server_cursor *cursor,
+diff --git a/include/server/wl_seat.h b/include/server/wl_seat.h
+index 26462f5..35dc062 100644
+--- a/include/server/wl_seat.h
++++ b/include/server/wl_seat.h
+@@ -44,6 +44,7 @@ struct server_seat {
+     struct {
+         struct wl_pointer *remote;
+         double x, y;
++        bool active; // over the waywall window
+     } pointer;
+ 
+     uint32_t last_serial;
+diff --git a/meson.build b/meson.build
+index f059ea9..d0c30ef 100644
+--- a/meson.build
++++ b/meson.build
+@@ -39,6 +39,7 @@ luajit = dependency('luajit')
+ wayland_client = dependency('wayland-client')
+ wayland_cursor = dependency('wayland-cursor')
+ wayland_server = dependency('wayland-server')
++xcursor = dependency('xcursor')
+ xkbcommon = dependency('xkbcommon')
+ 
+ egl = dependency('egl')
+@@ -60,6 +61,7 @@ waywall_deps = [
+   wayland_client,
+   wayland_cursor,
+   wayland_server,
++  xcursor,
+   xkbcommon,
+ 
+   egl,
+diff --git a/waywall/config/config.c b/waywall/config/config.c
+index 3996391..8a24ed7 100644
+--- a/waywall/config/config.c
++++ b/waywall/config/config.c
+@@ -27,6 +27,7 @@ static const struct config defaults = {
+             .debug = false,
+             .jit = false,
+             .tearing = false,
++            .draw_cursor = false,
+         },
+     .window =
+         {
+@@ -515,6 +516,11 @@ process_config_experimental(struct config *cfg) {
+         return 1;
+     }
+ 
++    if (get_bool(cfg, "draw_cursor", &cfg->experimental.draw_cursor, "experimental.draw_cursor",
++                 false) != 0) {
++        return 1;
++    }
++
+     return 0;
+ }
+ 
+diff --git a/waywall/scene.c b/waywall/scene.c
+index e52b104..a9bc5ca 100644
+--- a/waywall/scene.c
++++ b/waywall/scene.c
+@@ -1,8 +1,11 @@
+ #include "scene.h"
+ #include "server/buffer.h"
++#include "server/cursor.h"
+ #include "server/gl.h"
++#include "server/server.h"
+ #include "server/surface.h"
+ #include "server/ui.h"
++#include "server/wl_seat.h"
+ #include "util/alloc.h"
+ #include "util/debug.h"
+ #include "util/font.h"
+@@ -306,8 +309,12 @@ on_gl_frame(struct wl_listener *listener, void *data) {
+     struct scene *scene = wl_container_of(listener, scene, on_gl_frame);
+ 
+     server_gl_with(scene->gl, true) {
++        scene->cursor.drawn = false;
+         draw_frame(scene);
+     }
++
++    // Hide the host's cursor only while waywall draws its own, so there is always exactly one.
++    server_cursor_set_drawn(scene->ui->server->cursor, scene->cursor.drawn);
+ }
+ 
+ static void
+@@ -603,6 +610,99 @@ draw_views(struct scene *scene) {
+     glUseProgram(0);
+ }
+ 
++static bool
++cursor_wanted(struct scene *scene) {
++    // With draw_cursor, waywall shows its own cursor whenever the game unlocks the pointer; see
++    // server/cursor.c. Otherwise the host compositor draws it.
++    struct server *server = scene->ui->server;
++    return scene->cursor.enabled && server->cursor->show && server->seat->pointer.active;
++}
++
++static bool
++cursor_load(struct scene *scene, int size) {
++    // The OpenGL context must be current.
++
++    struct server_cursor *cursor = scene->ui->server->cursor;
++    if (scene->cursor.generation == cursor->generation && scene->cursor.size == size) {
++        return scene->cursor.tex != 0;
++    }
++    scene->cursor.generation = cursor->generation;
++    scene->cursor.size = size;
++
++    glDeleteTextures(1, &scene->cursor.tex);
++    scene->cursor.tex = 0;
++
++    struct server_cursor_pixels pixels;
++    if (!server_cursor_load_pixels(cursor, size, &pixels)) {
++        return false;
++    }
++
++    scene->cursor.width = pixels.width;
++    scene->cursor.height = pixels.height;
++    scene->cursor.hotspot_x = pixels.hotspot_x;
++    scene->cursor.hotspot_y = pixels.hotspot_y;
++
++    glGenTextures(1, &scene->cursor.tex);
++    gl_using_texture(GL_TEXTURE_2D, scene->cursor.tex) {
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        // Native-endian ARGB is BGRA in memory on little-endian machines.
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_BGRA_EXT, pixels.width, pixels.height, 0, GL_BGRA_EXT,
++                     GL_UNSIGNED_BYTE, pixels.data);
++    }
++    free(pixels.data);
++    return true;
++}
++
++static void
++draw_cursor(struct scene *scene) {
++    // The OpenGL context must be current.
++
++    if (!cursor_wanted(scene)) {
++        return;
++    }
++
++    float scale_x = (float)scene->ui->render_width / (float)scene->ui->width;
++    float scale_y = (float)scene->ui->render_height / (float)scene->ui->height;
++
++    // Load at the render scale so it is as big as the host's upscaled cursor, but sharp.
++    struct server *server = scene->ui->server;
++    if (!cursor_load(scene, (int)(server->cursor->config->size * scale_x + 0.5f))) {
++        return;
++    }
++
++    struct box dst = {
++        .x = (int32_t)(server->seat->pointer.x * scale_x) - scene->cursor.hotspot_x,
++        .y = (int32_t)(server->seat->pointer.y * scale_y) - scene->cursor.hotspot_y,
++        .width = scene->cursor.width,
++        .height = scene->cursor.height,
++    };
++
++    struct vtx_shader buf[6];
++    rect_build(buf, &(struct box){0, 0, dst.width, dst.height}, &dst, (float[4]){},
++               (float[4]){});
++
++    server_gl_shader_use(scene->shaders.data[0].shader);
++    glUniform2f(scene->shaders.data[0].shader_u_dst_size, scene->ui->render_width,
++                scene->ui->render_height);
++    glUniform2f(scene->shaders.data[0].shader_u_src_size, dst.width, dst.height);
++
++    // Xcursor pixels are premultiplied. Leave the destination alpha alone.
++    glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
++    gl_using_buffer(GL_ARRAY_BUFFER, scene->buffers.game_rect) {
++        glBufferData(GL_ARRAY_BUFFER, sizeof(buf), buf, GL_STREAM_DRAW);
++        gl_using_texture(GL_TEXTURE_2D, scene->cursor.tex) {
++            draw_vertex_list(&scene->shaders.data[0], 6);
++        }
++    }
++    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
++    glUseProgram(0);
++
++    scene->cursor.drawn = true;
++}
++
+ static void
+ restack(struct scene *scene, enum scene_stack mode) {
+     // Order the host subsurfaces so it only sees what waywall did not draw itself.
+@@ -685,6 +785,7 @@ draw_inplace(struct scene *scene) {
+     // hidden and skipped.
+     draw_objects_above(scene);
+     draw_views(scene);
++    draw_cursor(scene);
+ 
+     server_gl_inplace_end(scene->gl);
+     return true;
+@@ -755,7 +856,7 @@ draw_frame(struct scene *scene) {
+ 
+     bool any_views;
+     bool views_ok = views_drawable(scene, &any_views);
+-    bool content = should_draw_frame(scene) || any_views;
++    bool content = should_draw_frame(scene) || any_views || cursor_wanted(scene);
+ 
+     if (content && views_ok && draw_inplace(scene)) {
+         // Drawn straight into the game buffer, so the overlay can stay out of the way.
+@@ -830,6 +931,7 @@ draw_frame(struct scene *scene) {
+     draw_objects_above(scene);
+     if (composite) {
+         draw_views(scene);
++        draw_cursor(scene);
+     }
+ 
+     server_gl_swap_buffers(scene->gl);
+@@ -1040,6 +1142,7 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
+         free(atlas);
+     }
+ 
++    scene->cursor.enabled = cfg->experimental.draw_cursor;
+     scene->on_gl_frame.notify = on_gl_frame;
+     wl_signal_add(&gl->events.frame, &scene->on_gl_frame);
+ 
+@@ -1072,6 +1175,7 @@ scene_destroy(struct scene *scene) {
+         glDeleteBuffers(3, (GLuint[]){scene->buffers.debug, scene->buffers.stencil_rect,
+                                       scene->buffers.game_rect});
+         glDeleteTextures(1, &scene->buffers.font_tex);
++        glDeleteTextures(1, &scene->cursor.tex);
+     }
+     free(scene->shaders.data);
+ 
+diff --git a/waywall/server/cursor.c b/waywall/server/cursor.c
+index 88700a4..f215ab1 100644
+--- a/waywall/server/cursor.c
++++ b/waywall/server/cursor.c
+@@ -12,6 +12,7 @@
+ #include <wayland-client-protocol.h>
+ #include <wayland-cursor.h>
+ #include <wayland-util.h>
++#include <X11/Xcursor/Xcursor.h>
+ 
+ static constexpr int DEFAULT_SIZE = 16;
+ static constexpr char DEFAULT_ICON[] = "left_ptr";
+@@ -121,6 +122,11 @@ hide_cursor(struct server_cursor *cursor) {
+ 
+ static void
+ show_cursor(struct server_cursor *cursor) {
++    if (cursor->drawn) {
++        hide_cursor(cursor);
++        return;
++    }
++
+     switch (cursor->config->type) {
+     case SERVER_CURSOR_CONFIG_TYPE_XCURSOR: {
+         struct wl_pointer *pointer = server_get_wl_pointer(cursor->server);
+@@ -243,12 +249,48 @@ server_cursor_show(struct server_cursor *cursor) {
+     show_cursor(cursor);
+ }
+ 
++void
++server_cursor_set_drawn(struct server_cursor *cursor, bool drawn) {
++    if (drawn == cursor->drawn) {
++        return;
++    }
++
++    cursor->drawn = drawn;
++    if (cursor->show) {
++        show_cursor(cursor);
++    }
++}
++
++bool
++server_cursor_load_pixels(struct server_cursor *cursor, int size,
++                          struct server_cursor_pixels *out) {
++    // libwayland-cursor keeps the pixels to itself, so load the same icon again with libXcursor.
++    XcursorImage *image =
++        XcursorLibraryLoadImage(cursor->config->icon, cursor->config->theme, size);
++    if (!image) {
++        ww_log(LOG_ERROR, "failed to load cursor '%s' from theme '%s'", cursor->config->icon,
++               cursor->config->theme);
++        return false;
++    }
++
++    out->width = image->width;
++    out->height = image->height;
++    out->hotspot_x = image->xhot;
++    out->hotspot_y = image->yhot;
++    out->data = zalloc(image->width * image->height, sizeof(*out->data));
++    memcpy(out->data, image->pixels, image->width * image->height * sizeof(*out->data));
++
++    XcursorImageDestroy(image);
++    return true;
++}
++
+ void
+ server_cursor_use_config(struct server_cursor *cursor, struct server_cursor_config *config) {
+     if (cursor->config) {
+         server_cursor_config_destroy(cursor->config);
+     }
+     cursor->config = config;
++    cursor->generation++;
+ 
+     if (cursor->config->type == SERVER_CURSOR_CONFIG_TYPE_XCURSOR) {
+         wl_surface_attach(cursor->surface, cursor->config->data.xcursor.buffer, 0, 0);
+@@ -315,6 +357,10 @@ server_cursor_config_create(struct server_cursor *cursor, struct config *cfg) {
+         opts.icon = cfg->theme.cursor_icon;
+     }
+ 
++    config->theme = ww_strdup(opts.theme ? opts.theme : DEFAULT_THEME);
++    config->icon = ww_strdup(opts.icon ? opts.icon : DEFAULT_ICON);
++    config->size = opts.size > 0 ? opts.size : DEFAULT_SIZE;
++
+     // If a theme was provided, load that and return.
+     if (has_theme) {
+         if (!has_icon) {
+@@ -354,6 +400,12 @@ server_cursor_config_create(struct server_cursor *cursor, struct config *cfg) {
+     config->type = SERVER_CURSOR_CONFIG_TYPE_SHAPE;
+     config->data.shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
+ 
++    // Compositors draw the default shape with the "default" icon, so match it when drawing.
++    if (!has_icon) {
++        free(config->icon);
++        config->icon = ww_strdup("default");
++    }
++
+     if (has_icon) {
+         for (size_t i = 0; i < STATIC_ARRLEN(shape_mappings); i++) {
+             if (strcmp(shape_mappings[i].name, opts.icon) == 0) {
+@@ -366,6 +418,8 @@ server_cursor_config_create(struct server_cursor *cursor, struct config *cfg) {
+     return config;
+ 
+ fail_theme:
++    free(config->theme);
++    free(config->icon);
+     free(config);
+     return nullptr;
+ }
+@@ -379,5 +433,7 @@ server_cursor_config_destroy(struct server_cursor_config *config) {
+     case SERVER_CURSOR_CONFIG_TYPE_SHAPE:
+         break;
+     }
++    free(config->theme);
++    free(config->icon);
+     free(config);
+ }
+diff --git a/waywall/server/wl_seat.c b/waywall/server/wl_seat.c
+index 96b19e3..a7fb15a 100644
+--- a/waywall/server/wl_seat.c
++++ b/waywall/server/wl_seat.c
+@@ -808,6 +808,10 @@ on_pointer_enter(void *data, struct wl_pointer *wl, uint32_t serial, struct wl_s
+         return;
+     }
+ 
++    seat->pointer.x = wl_fixed_to_double(surface_x);
++    seat->pointer.y = wl_fixed_to_double(surface_y);
++    seat->pointer.active = true;
++
+     wl_signal_emit_mutable(&seat->events.pointer_enter, &serial);
+ 
+     WW_DEBUG(pointer.active, true);
+@@ -838,6 +842,7 @@ static void
+ on_pointer_leave(void *data, struct wl_pointer *wl, uint32_t serial, struct wl_surface *surface) {
+     struct server_seat *seat = data;
+     seat->last_serial = serial;
++    seat->pointer.active = false;
+ 
+     WW_DEBUG(pointer.active, false);
+ }
+diff --git a/waywall/wrap.c b/waywall/wrap.c
+index d6bb95a..7d10b0d 100644
+--- a/waywall/wrap.c
++++ b/waywall/wrap.c
+@@ -662,6 +662,7 @@ wrap_set_config(struct wrap *wrap, struct config *cfg) {
+     config_vm_set_wrap(cfg->vm, wrap);
+ 
+     wrap->cfg = cfg;
++    wrap->scene->cursor.enabled = cfg->experimental.draw_cursor;
+     if (wrap->cfg->theme.ninb.anchor == ANCHOR_NONE) {
+         // If anchoring has been disabled, ensure there is no anchored view.
+         if (wrap->floating.anchored) {

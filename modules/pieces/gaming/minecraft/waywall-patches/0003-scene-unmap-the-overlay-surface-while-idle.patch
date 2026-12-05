@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Fri, 4 Dec 2026 22:44:13 -0800
-Subject: [PATCH 3/8] scene: unmap the overlay surface while idle
+Subject: [PATCH 03/11] scene: unmap the overlay surface while idle
 
 An attached but fully transparent overlay still sits above the game, so the
 host compositor has to blend it. Detaching its buffer after a few idle frames

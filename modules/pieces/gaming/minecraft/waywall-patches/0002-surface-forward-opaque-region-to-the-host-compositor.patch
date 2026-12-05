@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Fri, 4 Dec 2026 22:44:13 -0800
-Subject: [PATCH 2/8] surface: forward opaque region to the host compositor
+Subject: [PATCH 02/11] surface: forward opaque region to the host compositor
 
 The host compositor can then skip blending the game surface and, when nothing
 covers it, scan it out directly. This matters most with tearing enabled, where

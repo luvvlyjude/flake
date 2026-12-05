@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Fri, 4 Dec 2026 22:55:05 -0800
-Subject: [PATCH 4/8] gl: sync mirror reads with the game's buffers
+Subject: [PATCH 04/11] gl: sync mirror reads with the game's buffers
 
 glFinish alone leaves two races, and costs a stall on frames that read
 nothing:

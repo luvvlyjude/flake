@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Fri, 4 Dec 2026 22:48:35 -0800
-Subject: [PATCH 6/8] scene: draw into the game buffer when it fills the window
+Subject: [PATCH 06/11] scene: draw into the game buffer when it fills the
+ window
 
 Any visible overlay stops the host from scanning the game out directly. When
 the game buffer is exactly the window size, draw the scene into it through an

@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sat, 5 Dec 2026 03:10:08 -0800
+Subject: [PATCH 11/11] cursor: load the Xcursor theme at the host's buffer
+ scale
+
+With cursor_theme or cursor_size set, waywall loaded the image at the configured size and attached it unscaled, so on a scaled output the host showed it blurry or the wrong size. Bind wl_compositor v6 when available, follow the root surface's preferred_buffer_scale, load the theme at size * scale and set that buffer scale on the cursor surface.
+---
+ include/server/cursor.h  |  3 ++
+ waywall/server/backend.c |  5 ++--
+ waywall/server/cursor.c  | 59 ++++++++++++++++++++++++++++++++++++----
+ waywall/server/ui.c      | 28 +++++++++++++++++++
+ 4 files changed, 88 insertions(+), 7 deletions(-)
+
+diff --git a/include/server/cursor.h b/include/server/cursor.h
+index b4fa6d6..0e644b1 100644
+--- a/include/server/cursor.h
++++ b/include/server/cursor.h
+@@ -13,6 +13,8 @@ struct server_cursor {
+     uint32_t last_enter;
+     bool show;
+     bool drawn;          // waywall draws the cursor into its frames, so the host's stays hidden
++    int scale;           // host's preferred buffer scale, for loading the Xcursor theme
++    int buffer_scale;    // scale set on the surface; 1 if the image size is not divisible
+     uint32_t generation; // bumped on every config change
+ 
+     struct wp_cursor_shape_device_v1 *shape_device;
+@@ -50,6 +52,7 @@ void server_cursor_destroy(struct server_cursor *cursor);
+ void server_cursor_hide(struct server_cursor *cursor);
+ void server_cursor_show(struct server_cursor *cursor);
+ void server_cursor_set_drawn(struct server_cursor *cursor, bool drawn);
++void server_cursor_set_scale(struct server_cursor *cursor, int scale);
+ bool server_cursor_load_pixels(struct server_cursor *cursor, int size,
+                                struct server_cursor_pixels *out);
+ void server_cursor_use_config(struct server_cursor *cursor, struct server_cursor_config *config);
+diff --git a/waywall/server/backend.c b/waywall/server/backend.c
+index edfe6d2..130048c 100644
+--- a/waywall/server/backend.c
++++ b/waywall/server/backend.c
+@@ -138,8 +138,9 @@ on_registry_global(void *data, struct wl_registry *wl, uint32_t name, const char
+             return;
+         }
+ 
+-        backend->compositor =
+-            wl_registry_bind(wl, name, &wl_compositor_interface, USE_COMPOSITOR_VERSION);
++        // Version 6 adds wl_surface.preferred_buffer_scale, used for the cursor.
++        backend->compositor = wl_registry_bind(wl, name, &wl_compositor_interface,
++                                               version >= 6 ? 6 : USE_COMPOSITOR_VERSION);
+         check_alloc(backend->compositor);
+     } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0) {
+         if (version < USE_CURSOR_SHAPE_VERSION) {
+diff --git a/waywall/server/cursor.c b/waywall/server/cursor.c
+index f215ab1..4115edd 100644
+--- a/waywall/server/cursor.c
++++ b/waywall/server/cursor.c
+@@ -81,7 +81,7 @@ create_config_xcursor(struct server_cursor *cursor, struct server_cursor_config
+     config->type = SERVER_CURSOR_CONFIG_TYPE_XCURSOR;
+ 
+     config->data.xcursor.theme =
+-        wl_cursor_theme_load(opts.theme, opts.size, cursor->server->backend->shm);
++        wl_cursor_theme_load(opts.theme, opts.size * cursor->scale, cursor->server->backend->shm);
+     if (!config->data.xcursor.theme) {
+         ww_log(LOG_ERROR, "failed to load cursor theme '%s'", opts.theme);
+         return 1;
+@@ -112,6 +112,24 @@ fail_get_cursor:
+     return 1;
+ }
+ 
++static void
++attach_xcursor(struct server_cursor *cursor) {
++    // The image was loaded at size * scale, so tell the host to show it at size. A buffer scale
++    // has to divide the image size.
++    // shortcut: odd-sized images fall back to scale 1 and show too big; use a viewport if a
++    // real theme hits this.
++    struct wl_cursor_image *image = cursor->config->data.xcursor.image;
++    int scale = cursor->scale;
++    if (image->width % scale != 0 || image->height % scale != 0) {
++        scale = 1;
++    }
++    cursor->buffer_scale = scale;
++
++    wl_surface_set_buffer_scale(cursor->surface, scale);
++    wl_surface_attach(cursor->surface, cursor->config->data.xcursor.buffer, 0, 0);
++    wl_surface_commit(cursor->surface);
++}
++
+ static void
+ hide_cursor(struct server_cursor *cursor) {
+     struct wl_pointer *pointer = server_get_wl_pointer(cursor->server);
+@@ -131,9 +149,10 @@ show_cursor(struct server_cursor *cursor) {
+     case SERVER_CURSOR_CONFIG_TYPE_XCURSOR: {
+         struct wl_pointer *pointer = server_get_wl_pointer(cursor->server);
+         if (pointer) {
++            struct wl_cursor_image *image = cursor->config->data.xcursor.image;
+             wl_pointer_set_cursor(pointer, cursor->last_enter, cursor->surface,
+-                                  cursor->config->data.xcursor.image->hotspot_x,
+-                                  cursor->config->data.xcursor.image->hotspot_y);
++                                  image->hotspot_x / cursor->buffer_scale,
++                                  image->hotspot_y / cursor->buffer_scale);
+         }
+         break;
+     }
+@@ -181,6 +200,8 @@ server_cursor_create(struct server *server, struct config *cfg) {
+     struct server_cursor *cursor = zalloc(1, sizeof(*cursor));
+ 
+     cursor->server = server;
++    cursor->scale = 1;
++    cursor->buffer_scale = 1;
+ 
+     cursor->surface = wl_compositor_create_surface(server->backend->compositor);
+     check_alloc(cursor->surface);
+@@ -293,10 +314,38 @@ server_cursor_use_config(struct server_cursor *cursor, struct server_cursor_conf
+     cursor->generation++;
+ 
+     if (cursor->config->type == SERVER_CURSOR_CONFIG_TYPE_XCURSOR) {
+-        wl_surface_attach(cursor->surface, cursor->config->data.xcursor.buffer, 0, 0);
+-        wl_surface_commit(cursor->surface);
++        attach_xcursor(cursor);
++    }
++
++    if (cursor->show) {
++        show_cursor(cursor);
++    }
++}
++
++void
++server_cursor_set_scale(struct server_cursor *cursor, int scale) {
++    if (scale < 1 || scale == cursor->scale) {
++        return;
++    }
++    cursor->scale = scale;
++    if (cursor->config->type != SERVER_CURSOR_CONFIG_TYPE_XCURSOR) {
++        return;
++    }
++
++    // Load the theme again at the new scale, keeping the old one if that fails.
++    struct server_cursor_config next = *cursor->config;
++    struct xcursor_options opts = {
++        .theme = cursor->config->theme,
++        .icon = cursor->config->icon,
++        .size = cursor->config->size,
++    };
++    if (create_config_xcursor(cursor, &next, opts) != 0) {
++        return;
+     }
++    wl_cursor_theme_destroy(cursor->config->data.xcursor.theme);
++    cursor->config->data.xcursor = next.data.xcursor;
+ 
++    attach_xcursor(cursor);
+     if (cursor->show) {
+         show_cursor(cursor);
+     }
+diff --git a/waywall/server/ui.c b/waywall/server/ui.c
+index fa45a48..9c243b4 100644
+--- a/waywall/server/ui.c
++++ b/waywall/server/ui.c
+@@ -3,6 +3,7 @@
+ #include "config/config.h"
+ #include "server/backend.h"
+ #include "server/buffer.h"
++#include "server/cursor.h"
+ #include "server/server.h"
+ #include "server/surface.h"
+ #include "single-pixel-buffer-v1-client-protocol.h"
+@@ -342,6 +343,32 @@ on_view_surface_commit(struct wl_listener *listener, void *data) {
+     }
+ }
+ 
++static void
++on_root_enter(void *data, struct wl_surface *surface, struct wl_output *output) {}
++
++static void
++on_root_leave(void *data, struct wl_surface *surface, struct wl_output *output) {}
++
++static void
++on_root_preferred_buffer_scale(void *data, struct wl_surface *surface, int32_t factor) {
++    struct server_ui *ui = data;
++
++    // The cursor is the only buffer waywall scales itself; the rest comes from the game.
++    if (ui->server->cursor) {
++        server_cursor_set_scale(ui->server->cursor, factor);
++    }
++}
++
++static void
++on_root_preferred_buffer_transform(void *data, struct wl_surface *surface, uint32_t transform) {}
++
++static const struct wl_surface_listener root_surface_listener = {
++    .enter = on_root_enter,
++    .leave = on_root_leave,
++    .preferred_buffer_scale = on_root_preferred_buffer_scale,
++    .preferred_buffer_transform = on_root_preferred_buffer_transform,
++};
++
+ struct server_ui *
+ server_ui_create(struct server *server, struct config *cfg) {
+     struct server_ui *ui = zalloc(1, sizeof(*ui));
+@@ -353,6 +380,7 @@ server_ui_create(struct server *server, struct config *cfg) {
+ 
+     ui->root.surface = wl_compositor_create_surface(server->backend->compositor);
+     check_alloc(ui->root.surface);
++    wl_surface_add_listener(ui->root.surface, &root_surface_listener, ui);
+ 
+     ui->root.viewport = wp_viewporter_get_viewport(server->backend->viewporter, ui->root.surface);
+     check_alloc(ui->root.viewport);

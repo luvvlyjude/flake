@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Fri, 4 Dec 2026 22:48:35 -0800
-Subject: [PATCH 7/8] scene: composite the whole frame when the game is smaller
+Subject: [PATCH 07/11] scene: composite the whole frame when the game is
+ smaller
 
 In thin, wide and tall resolutions the game does not fill the window, so it
 cannot take the in-place path. With a solid background, draw the background,
