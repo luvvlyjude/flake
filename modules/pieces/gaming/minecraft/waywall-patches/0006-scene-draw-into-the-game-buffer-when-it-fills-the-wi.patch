@@ -1,0 +1,471 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Fri, 4 Dec 2026 22:48:35 -0800
+Subject: [PATCH 6/8] scene: draw into the game buffer when it fills the window
+
+Any visible overlay stops the host from scanning the game out directly. When
+the game buffer is exactly the window size, draw the scene into it through an
+FBO and leave the overlay unmapped.
+
+- Mirror sources are copied to a scratch texture first, so a mirror drawn over
+  another mirror's source still reads the game's pixels.
+- FBO row 0 is the top of the image, so every vertex shader is wrapped to flip
+  y while drawing in place; user shaders work unchanged.
+- Only fresh, explicitly synced buffers are drawn into, so an older buffer that
+  may be on screen is never touched. Otherwise the overlay path is used.
+---
+ include/scene.h     |   1 +
+ include/server/gl.h |  13 +++-
+ waywall/scene.c     | 121 +++++++++++++++++++++++++++-------
+ waywall/server/gl.c | 156 +++++++++++++++++++++++++++++++++++++++++++-
+ 4 files changed, 264 insertions(+), 27 deletions(-)
+
+diff --git a/include/scene.h b/include/scene.h
+index 2094e76..8eb9424 100644
+--- a/include/scene.h
++++ b/include/scene.h
+@@ -46,6 +46,7 @@ struct scene {
+     } objects;
+ 
+     int skipped_frames;
++    bool overlay_unmapped;
+ 
+     struct wl_listener on_gl_frame;
+ };
+diff --git a/include/server/gl.h b/include/server/gl.h
+index 98057d8..e8280e5 100644
+--- a/include/server/gl.h
++++ b/include/server/gl.h
+@@ -56,6 +56,12 @@ struct server_gl {
+ 
+     EGLSync fence_sync; // last fence handed to the host, kept alive until replaced
+ 
++    struct {
++        GLuint scratch; // copies of mirror sources while drawing into the game buffer
++        int32_t width, height;
++        bool active;
++    } inplace;
++
+     struct wl_listener on_surface_commit;
+     struct wl_listener on_surface_destroy;
+     struct wl_listener on_ui_resize;
+@@ -68,6 +74,10 @@ struct server_gl {
+ struct server_gl_shader {
+     GLuint vert, frag;
+     GLuint program;
++
++    struct server_gl *gl;
++    GLint u_flip; // -1 if the vertex shader could not be wrapped
++    bool flipped;
+ };
+ 
+ struct server_gl *server_gl_create(struct server *server);
+@@ -81,6 +91,7 @@ GLuint server_gl_get_capture(struct server_gl *gl);
+ void server_gl_get_capture_size(struct server_gl *gl, int32_t *width, int32_t *height);
+ void server_gl_set_capture(struct server_gl *gl, struct server_surface *surface);
+ void server_gl_swap_buffers(struct server_gl *gl);
+-
++bool server_gl_inplace_begin(struct server_gl *gl, const struct box *srcs, size_t num_srcs);
++void server_gl_inplace_end(struct server_gl *gl);
+ void server_gl_shader_destroy(struct server_gl_shader *shader);
+ void server_gl_shader_use(struct server_gl_shader *shader);
+diff --git a/waywall/scene.c b/waywall/scene.c
+index 43d0d3d..668f0a7 100644
+--- a/waywall/scene.c
++++ b/waywall/scene.c
+@@ -71,6 +71,7 @@ struct scene_mirror {
+ 
+     GLuint vbo;
+ 
++    struct box src;
+     float src_rgba[4], dst_rgba[4];
+ };
+ 
+@@ -487,10 +488,99 @@ should_draw_frame(struct scene *scene) {
+            wl_list_length(&scene->objects.unsorted_images);
+ }
+ 
++static void
++overlay_unmap(struct scene *scene) {
++    // Unmap the overlay so the host compositor can scan the game out directly.
++    if (scene->overlay_unmapped) {
++        return;
++    }
++    wl_surface_attach(scene->gl->surface.remote, nullptr, 0, 0);
++    wl_surface_commit(scene->gl->surface.remote);
++    scene->overlay_unmapped = true;
++}
++
++static void
++draw_objects_above(struct scene *scene) {
++    // The OpenGL context must be current.
++
++    struct scene_object *object;
++    wl_list_for_each (object, &scene->objects.unsorted_mirrors, link) {
++        mirror_render(object);
++    }
++    wl_list_for_each (object, &scene->objects.unsorted_images, link) {
++        image_render(object);
++    }
++    wl_list_for_each (object, &scene->objects.unsorted_text, link) {
++        text_render(object);
++    }
++    wl_list_for_each (object, &scene->objects.sorted, link) {
++        if (object->depth >= 0) {
++            object_render(object);
++        }
++    }
++
++    if (util_debug_enabled) {
++        draw_debug_text(scene);
++    }
++
++    glUseProgram(0);
++}
++
++static bool
++draw_inplace(struct scene *scene) {
++    // The OpenGL context must be current.
++
++    size_t num_srcs = 0;
++    struct box *srcs = zalloc(wl_list_length(&scene->objects.unsorted_mirrors) +
++                                  wl_list_length(&scene->objects.sorted) + 1,
++                              sizeof(*srcs));
++
++    struct scene_object *object;
++    wl_list_for_each (object, &scene->objects.unsorted_mirrors, link) {
++        srcs[num_srcs++] = scene_mirror_from_object(object)->src;
++    }
++    wl_list_for_each (object, &scene->objects.sorted, link) {
++        if (object->type == SCENE_OBJECT_MIRROR && object->depth >= 0) {
++            srcs[num_srcs++] = scene_mirror_from_object(object)->src;
++        }
++    }
++
++    // Every shader has to be able to flip y for this to come out the right way up.
++    for (size_t i = 0; i < scene->shaders.count; i++) {
++        if (scene->shaders.data[i].shader->u_flip < 0) {
++            free(srcs);
++            return false;
++        }
++    }
++
++    bool ok = server_gl_inplace_begin(scene->gl, srcs, num_srcs);
++    free(srcs);
++    if (!ok) {
++        return false;
++    }
++
++    glEnable(GL_BLEND);
++    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
++
++    // Objects with negative depth sit behind the game, which fills the window here, so they are
++    // hidden and skipped.
++    draw_objects_above(scene);
++
++    server_gl_inplace_end(scene->gl);
++    return true;
++}
++
+ static void
+ draw_frame(struct scene *scene) {
+     // The OpenGL context must be current.
+ 
++    if (should_draw_frame(scene) && draw_inplace(scene)) {
++        // Drawn straight into the game buffer, so the overlay can stay out of the way.
++        scene->skipped_frames = 0;
++        overlay_unmap(scene);
++        return;
++    }
++
+     glClearColor(0, 0, 0, 0);
+     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+ 
+@@ -510,13 +600,12 @@ draw_frame(struct scene *scene) {
+         // drawing of new frames. However, in some unknown circumstances, Hyprland seems to never
+         // render the last blank frame that gets committed, leaving the last drawn frame of the
+         // scene visible. Rendering two blank frames appears to solve the issue.
++        if (scene->overlay_unmapped) {
++            return;
++        }
+         scene->skipped_frames++;
+         if (scene->skipped_frames > 2) {
+-            if (scene->skipped_frames == 3) {
+-                // Unmap the blank overlay so the host compositor can scan the game out directly.
+-                wl_surface_attach(scene->gl->surface.remote, nullptr, 0, 0);
+-                wl_surface_commit(scene->gl->surface.remote);
+-            }
++            overlay_unmap(scene);
+             return;
+         }
+     } else {
+@@ -538,27 +627,10 @@ draw_frame(struct scene *scene) {
+     }
+     glDisable(GL_STENCIL_TEST);
+ 
+-    wl_list_for_each (object, &scene->objects.unsorted_mirrors, link) {
+-        mirror_render(object);
+-    }
+-    wl_list_for_each (object, &scene->objects.unsorted_images, link) {
+-        image_render(object);
+-    }
+-    wl_list_for_each (object, &scene->objects.unsorted_text, link) {
+-        text_render(object);
+-    }
+-    wl_list_for_each (object, &scene->objects.sorted, link) {
+-        if (object->depth >= 0) {
+-            object_render(object);
+-        }
+-    }
+-
+-    if (util_debug_enabled) {
+-        draw_debug_text(scene);
+-    }
++    draw_objects_above(scene);
+ 
+-    glUseProgram(0);
+     server_gl_swap_buffers(scene->gl);
++    scene->overlay_unmapped = false;
+ }
+ 
+ static void
+@@ -832,6 +904,7 @@ scene_add_mirror(struct scene *scene, const struct scene_mirror_options *options
+     struct scene_mirror *mirror = zalloc(1, sizeof(*mirror));
+ 
+     mirror->parent = scene;
++    mirror->src = options->src;
+     memcpy(mirror->src_rgba, options->src_rgba, sizeof(mirror->src_rgba));
+     memcpy(mirror->dst_rgba, options->dst_rgba, sizeof(mirror->dst_rgba));
+ 
+diff --git a/waywall/server/gl.c b/waywall/server/gl.c
+index e99bbac..8325f3a 100644
+--- a/waywall/server/gl.c
++++ b/waywall/server/gl.c
+@@ -17,6 +17,7 @@
+ #include <spng.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <unistd.h>
+ #include <wayland-client-core.h>
+ #include <wayland-egl.h>
+@@ -99,7 +100,7 @@
+  */
+ 
+ static constexpr uint64_t DRM_FORMAT_MOD_INVALID = 0xFFFFFFFFFFFFFFF;
+-static constexpr int MAX_CACHED_DMABUF = 2;
++static constexpr int MAX_CACHED_DMABUF = 4;
+ 
+ #define ww_log_egl(lvl, fmt, ...)                                                                  \
+     util_log(lvl, "[%s:%d] " fmt ": %s", __FILE__, __LINE__, ##__VA_ARGS__, egl_strerror())
+@@ -111,6 +112,9 @@ struct gl_buffer {
+     struct server_buffer *parent;
+     EGLImageKHR image; // imported DMABUF - must not be modified
+     GLuint texture;    // must not be modified
++
++    GLuint fbo; // lazily created for in-place drawing
++    bool fbo_failed;
+ };
+ 
+ // clang-format off
+@@ -368,6 +372,9 @@ gl_buffer_destroy(struct gl_buffer *gl_buffer) {
+     eglMakeCurrent(gl_buffer->gl->egl.display, EGL_NO_SURFACE, EGL_NO_SURFACE,
+                    gl_buffer->gl->egl.ctx);
+ 
++    if (gl_buffer->fbo) {
++        glDeleteFramebuffers(1, &gl_buffer->fbo);
++    }
+     glDeleteTextures(1, &gl_buffer->texture);
+     gl_buffer->gl->egl.DestroyImageKHR(gl_buffer->gl->egl.display, gl_buffer->image);
+ 
+@@ -697,6 +704,9 @@ server_gl_destroy(struct server_gl *gl) {
+     wl_list_for_each_safe (gl_buffer, gl_buffer_tmp, &gl->capture.buffers, link) {
+         gl_buffer_destroy(gl_buffer);
+     }
++    if (gl->inplace.scratch) {
++        glDeleteTextures(1, &gl->inplace.scratch);
++    }
+ 
+     // Destroy surface resources.
+     wl_list_remove(&gl->on_ui_resize.link);
+@@ -736,13 +746,46 @@ server_gl_exit(struct server_gl *gl) {
+     }
+ }
+ 
++static char *
++wrap_vertex_main(const char *src) {
++    // Renames the shader's main and calls it from a new main that can flip y, so drawing into
++    // the game buffer works with any vertex shader, including user ones.
++    static const char old_name[] = "void main";
++    static const char new_name[] = "void ww_user_main";
++    static const char tail[] = "\nuniform float u_ww_flip;\n"
++                               "void main() {\n"
++                               "    ww_user_main();\n"
++                               "    gl_Position.y *= u_ww_flip;\n"
++                               "}\n";
++
++    const char *main = strstr(src, old_name);
++    if (!main) {
++        return nullptr;
++    }
++
++    size_t prefix = (size_t)(main - src);
++    const char *rest = main + strlen(old_name);
++    size_t len = prefix + strlen(new_name) + strlen(rest) + strlen(tail) + 1;
++
++    char *out = zalloc(len, 1);
++    memcpy(out, src, prefix);
++    strcat(out, new_name);
++    strcat(out, rest);
++    strcat(out, tail);
++    return out;
++}
++
+ struct server_gl_shader *
+ server_gl_compile(struct server_gl *gl, const char *vert, const char *frag) {
+     // The OpenGL context must be current.
+ 
+     struct server_gl_shader *shader = zalloc(1, sizeof(*shader));
++    shader->gl = gl;
+ 
+-    if (!compile_shader(&shader->vert, GL_VERTEX_SHADER, vert)) {
++    char *wrapped = wrap_vertex_main(vert);
++    bool ok = compile_shader(&shader->vert, GL_VERTEX_SHADER, wrapped ? wrapped : vert);
++    free(wrapped);
++    if (!ok) {
+         goto fail_vert;
+     }
+     if (!compile_shader(&shader->frag, GL_FRAGMENT_SHADER, frag)) {
+@@ -752,6 +795,14 @@ server_gl_compile(struct server_gl *gl, const char *vert, const char *frag) {
+         goto fail_link;
+     }
+ 
++    shader->u_flip = wrapped ? glGetUniformLocation(shader->program, "u_ww_flip") : -1;
++    if (shader->u_flip >= 0) {
++        // Uniforms start at 0, which would collapse everything onto one line.
++        glUseProgram(shader->program);
++        glUniform1f(shader->u_flip, 1.0f);
++        glUseProgram(0);
++    }
++
+     return shader;
+ 
+ fail_link:
+@@ -826,11 +877,106 @@ server_gl_get_capture(struct server_gl *gl) {
+         return 0;
+     }
+ 
++    // While drawing into the game buffer, mirrors read the copies of their sources instead.
++    if (gl->inplace.active) {
++        return gl->inplace.scratch;
++    }
++
+     wait_acquire(gl);
+     gl->capture.read = true;
+     return gl->capture.current->texture;
+ }
+ 
++bool
++server_gl_inplace_begin(struct server_gl *gl, const struct box *srcs, size_t num_srcs) {
++    // The OpenGL context must be current.
++
++    struct gl_buffer *buf = gl->capture.current;
++
++    // Only a fresh, explicitly synced buffer that fills the whole window can be drawn into: an
++    // older buffer may already be on screen, and anything outside the game needs the overlay.
++    if (!buf || buf->fbo_failed || gl->capture.surface->acquire_fence < 0) {
++        return false;
++    }
++    int32_t width, height;
++    server_buffer_get_size(buf->parent, &width, &height);
++    if (width != gl->server->ui->render_width || height != gl->server->ui->render_height) {
++        return false;
++    }
++
++    if (!buf->fbo) {
++        glGenFramebuffers(1, &buf->fbo);
++        glBindFramebuffer(GL_FRAMEBUFFER, buf->fbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, buf->texture, 0);
++        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
++            ww_log(LOG_WARN, "game buffer is not renderable, drawing the scene on the overlay");
++            glBindFramebuffer(GL_FRAMEBUFFER, 0);
++            glDeleteFramebuffers(1, &buf->fbo);
++            buf->fbo = 0;
++            buf->fbo_failed = true;
++            return false;
++        }
++    } else {
++        glBindFramebuffer(GL_FRAMEBUFFER, buf->fbo);
++    }
++
++    wait_acquire(gl);
++
++    if (!gl->inplace.scratch || gl->inplace.width != width || gl->inplace.height != height) {
++        if (!gl->inplace.scratch) {
++            glGenTextures(1, &gl->inplace.scratch);
++        }
++        gl_using_texture(GL_TEXTURE_2D, gl->inplace.scratch) {
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++            // RGB is a valid copy target for both XRGB and ARGB game buffers.
++            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE,
++                         nullptr);
++        }
++        gl->inplace.width = width;
++        gl->inplace.height = height;
++    }
++
++    // Copy mirror sources out first so mirrors drawn over another mirror's source still read the
++    // game's pixels. Framebuffer rows are buffer rows, so coordinates carry over unchanged.
++    gl_using_texture(GL_TEXTURE_2D, gl->inplace.scratch) {
++        for (size_t i = 0; i < num_srcs; i++) {
++            // Pad by a pixel for shaders that sample neighbours.
++            int32_t x1 = srcs[i].x - 1, y1 = srcs[i].y - 1;
++            int32_t x2 = srcs[i].x + srcs[i].width + 1, y2 = srcs[i].y + srcs[i].height + 1;
++            x1 = x1 < 0 ? 0 : x1;
++            y1 = y1 < 0 ? 0 : y1;
++            x2 = x2 > width ? width : x2;
++            y2 = y2 > height ? height : y2;
++            if (x2 > x1 && y2 > y1) {
++                glCopyTexSubImage2D(GL_TEXTURE_2D, 0, x1, y1, x1, y1, x2 - x1, y2 - y1);
++            }
++        }
++    }
++
++    // Buffer row 0 is the image's top, but GL puts row 0 at the bottom, so shaders flip y while
++    // this is active (see wrap_vertex_main).
++    glViewport(0, 0, width, height);
++
++    gl->inplace.active = true;
++    return true;
++}
++
++void
++server_gl_inplace_end(struct server_gl *gl) {
++    // The OpenGL context must be current.
++
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    gl->inplace.active = false;
++
++    if (!signal_game(gl)) {
++        glFinish();
++    }
++    gl->capture.read = false;
++}
++
+ void
+ server_gl_get_capture_size(struct server_gl *gl, int32_t *width, int32_t *height) {
+     ww_assert(gl->capture.current);
+@@ -894,4 +1040,10 @@ server_gl_shader_use(struct server_gl_shader *shader) {
+     // The OpenGL context must be current.
+ 
+     glUseProgram(shader->program);
++
++    bool flip = shader->gl->inplace.active;
++    if (shader->u_flip >= 0 && shader->flipped != flip) {
++        glUniform1f(shader->u_flip, flip ? -1.0f : 1.0f);
++        shader->flipped = flip;
++    }
+ }

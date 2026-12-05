@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Fri, 4 Dec 2026 22:44:13 -0800
+Subject: [PATCH 2/8] surface: forward opaque region to the host compositor
+
+The host compositor can then skip blending the game surface and, when nothing
+covers it, scan it out directly. This matters most with tearing enabled, where
+compositing every frame halves the frame rate on some compositors.
+---
+ waywall/server/surface.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/waywall/server/surface.c b/waywall/server/surface.c
+index 9bdbf07..bd21c67 100644
+--- a/waywall/server/surface.c
++++ b/waywall/server/surface.c
+@@ -1,5 +1,6 @@
+ #include "server/surface.h"
+ #include "server/buffer.h"
++#include "server/wl_compositor.h"
+ #include "time.h"
+ #include "util/alloc.h"
+ #include "util/log.h"
+@@ -287,8 +288,13 @@ surface_set_input_region(struct wl_client *client, struct wl_resource *resource,
+ static void
+ surface_set_opaque_region(struct wl_client *client, struct wl_resource *resource,
+                           struct wl_resource *region_resource) {
+-    // Unused. `set_opaque_region` is just an optimization hint that clients can give to the
+-    // compositor, but it requires additional bookkeeping code from waywall.
++    // Forwarded so the host compositor can skip blending and scan the game buffer out directly.
++    // shortcut: not rescaled for the view's viewport, so only regions covering the whole surface
++    // (what GLFW and Xwayland send) are exact; rescale it if a client sends partial regions.
++    struct server_surface *surface = wl_resource_get_user_data(resource);
++    wl_surface_set_opaque_region(
++        surface->remote,
++        region_resource ? server_region_from_resource(region_resource)->remote : nullptr);
+ }
+ 
+ static const struct wl_surface_interface surface_impl = {

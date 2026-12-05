@@ -1,0 +1,555 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Fri, 4 Dec 2026 22:48:35 -0800
+Subject: [PATCH 8/8] scene: draw floating views itself
+
+A visible Ninjabrain Bot window is a host subsurface above the game, which
+blocks direct scanout in both the in-place and composite paths. Import the
+view's buffer (dmabuf, or shm through a mapped copy of the pool) and draw it
+with the configured opacity, then stack the host subsurface out of sight.
+
+Falls back to the host for a frame until the view's contents are imported.
+---
+ include/scene.h          |   1 +
+ include/server/gl.h      |  14 ++++
+ include/server/surface.h |   1 +
+ include/server/wl_shm.h  |   4 ++
+ waywall/scene.c          | 101 +++++++++++++++++++++++++----
+ waywall/server/gl.c      | 134 +++++++++++++++++++++++++++++++++++++--
+ waywall/server/surface.c |   1 +
+ waywall/server/wl_shm.c  |  31 +++++++++
+ 8 files changed, 271 insertions(+), 16 deletions(-)
+
+diff --git a/include/scene.h b/include/scene.h
+index bc6e123..871c116 100644
+--- a/include/scene.h
++++ b/include/scene.h
+@@ -13,6 +13,7 @@
+ 
+ enum scene_stack {
+     SCENE_STACK_NORMAL,
++    SCENE_STACK_INPLACE,
+     SCENE_STACK_COMPOSITE,
+ };
+ 
+diff --git a/include/server/gl.h b/include/server/gl.h
+index 7f31e9b..aff41d7 100644
+--- a/include/server/gl.h
++++ b/include/server/gl.h
+@@ -56,6 +56,18 @@ struct server_gl {
+ 
+     EGLSync fence_sync; // last fence handed to the host, kept alive until replaced
+ 
++    // Textures of floating views (Ninjabrain Bot), so the scene can draw them itself.
++    struct {
++        struct wl_list buffers; // gl_buffer.link, imported dmabufs
++
++        // shortcut: one shm slot, so only one shm floating view is drawn; add slots if needed.
++        struct server_surface *shm_surface;
++        struct server_buffer *shm_buffer;
++        uint32_t shm_commits;
++        GLuint shm_tex;
++        int32_t shm_width, shm_height; // texture size; rows may be padded past the buffer width
++    } views;
++
+     struct {
+         GLuint scratch; // copies of mirror sources while drawing into the game buffer
+         int32_t width, height;
+@@ -94,6 +106,8 @@ void server_gl_swap_buffers(struct server_gl *gl);
+ bool server_gl_inplace_begin(struct server_gl *gl, const struct box *srcs, size_t num_srcs);
+ void server_gl_inplace_end(struct server_gl *gl);
+ void server_gl_set_opaque(struct server_gl *gl, bool opaque);
++GLuint server_gl_get_view_texture(struct server_gl *gl, struct server_surface *surface,
++                                  int32_t *tex_width, int32_t *tex_height);
+ 
+ void server_gl_shader_destroy(struct server_gl_shader *shader);
+ void server_gl_shader_use(struct server_gl_shader *shader);
+diff --git a/include/server/surface.h b/include/server/surface.h
+index fa27f3e..6bbc70d 100644
+--- a/include/server/surface.h
++++ b/include/server/surface.h
+@@ -21,6 +21,7 @@ struct server_surface {
+     } current, pending;
+ 
+     uint32_t swaps_since_frame_cb;
++    uint32_t commits; // lets waywall notice new contents in a reused shm buffer
+ 
+     int acquire_fence; // sync_file for the committed buffer's acquire point, or -1
+     struct wp_linux_drm_syncobj_surface_v1 *syncobj_remote; // host explicit sync object, if any
+diff --git a/include/server/wl_shm.h b/include/server/wl_shm.h
+index 301f46e..c7612ef 100644
+--- a/include/server/wl_shm.h
++++ b/include/server/wl_shm.h
+@@ -24,4 +24,8 @@ struct server_shm_pool {
+     int32_t fd, sz;
+ };
+ 
++struct server_buffer;
++
+ struct server_shm *server_shm_create(struct server *server);
++bool server_shm_buffer_get(struct server_buffer *buffer, int *fd, int32_t *offset, int32_t *stride,
++                           uint32_t *format);
+diff --git a/waywall/scene.c b/waywall/scene.c
+index ec6d962..bd994af 100644
+--- a/waywall/scene.c
++++ b/waywall/scene.c
+@@ -1,5 +1,7 @@
+ #include "scene.h"
++#include "server/buffer.h"
+ #include "server/gl.h"
++#include "server/surface.h"
+ #include "server/ui.h"
+ #include "util/alloc.h"
+ #include "util/debug.h"
+@@ -527,14 +529,78 @@ draw_objects_above(struct scene *scene) {
+ }
+ 
+ static bool
+-any_floating_views(struct scene *scene) {
++views_drawable(struct scene *scene, bool *any) {
++    // Floating views (Ninjabrain Bot) can only be drawn by waywall once their contents are
++    // imported; see update_views in gl.c.
++    *any = false;
+     struct server_view *view;
+     wl_list_for_each (view, &scene->ui->views, link) {
+-        if (view->subsurface && !view->current.centered) {
+-            return true;
++        if (!view->subsurface || view->current.centered) {
++            continue;
++        }
++        *any = true;
++
++        int32_t width, height;
++        if (!server_gl_get_view_texture(scene->gl, view->surface, &width, &height)) {
++            return false;
+         }
+     }
+-    return false;
++    return true;
++}
++
++static void
++draw_views(struct scene *scene) {
++    // The OpenGL context must be current.
++
++    float scale_x = (float)scene->ui->render_width / (float)scene->ui->width;
++    float scale_y = (float)scene->ui->render_height / (float)scene->ui->height;
++    float opacity = (float)scene->ui->config->ninb_opacity / (float)UINT32_MAX;
++
++    server_gl_shader_use(scene->shaders.data[0].shader);
++    glUniform2f(scene->shaders.data[0].shader_u_dst_size, scene->ui->render_width,
++                scene->ui->render_height);
++
++    // Same result as the host applying the alpha modifier to an opaque window.
++    glBlendColor(0, 0, 0, opacity);
++    glBlendFuncSeparate(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ZERO, GL_ONE);
++
++    struct server_view *view;
++    wl_list_for_each (view, &scene->ui->views, link) {
++        if (!view->subsurface || view->current.centered) {
++            continue;
++        }
++
++        int32_t tex_width, tex_height;
++        GLuint tex = server_gl_get_view_texture(scene->gl, view->surface, &tex_width, &tex_height);
++        if (!tex) {
++            continue;
++        }
++
++        int32_t width, height;
++        server_buffer_get_size(view->surface->current.buffer, &width, &height);
++
++        // Same placement as layout_floating, converted from window to render coordinates.
++        struct box dst = {
++            .x = (int32_t)(view->current.x * scale_x),
++            .y = (int32_t)(view->current.y * scale_y),
++            .width = (int32_t)(width * scale_x),
++            .height = (int32_t)(height * scale_y),
++        };
++
++        struct vtx_shader buf[6];
++        rect_build(buf, &(struct box){0, 0, width, height}, &dst, (float[4]){}, (float[4]){});
++        glUniform2f(scene->shaders.data[0].shader_u_src_size, tex_width, tex_height);
++
++        gl_using_buffer(GL_ARRAY_BUFFER, scene->buffers.game_rect) {
++            glBufferData(GL_ARRAY_BUFFER, sizeof(buf), buf, GL_STREAM_DRAW);
++            gl_using_texture(GL_TEXTURE_2D, tex) {
++                draw_vertex_list(&scene->shaders.data[0], 6);
++            }
++        }
++    }
++
++    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
++    glUseProgram(0);
+ }
+ 
+ static void
+@@ -554,6 +620,7 @@ restack(struct scene *scene, enum scene_stack mode) {
+     scene->stack.num_views = num_views;
+ 
+     struct wl_surface *overlay = scene->gl->surface.remote;
++    struct server_surface *game = scene->gl->capture.surface;
+     wl_list_for_each (view, &scene->ui->views, link) {
+         if (!view->subsurface) {
+             continue;
+@@ -569,6 +636,12 @@ restack(struct scene *scene, enum scene_stack mode) {
+                 wl_subsurface_place_below(view->subsurface, overlay);
+             }
+             break;
++        case SCENE_STACK_INPLACE:
++            // Floating views are drawn into the game, so hide them behind it.
++            if (floating && game) {
++                wl_subsurface_place_below(view->subsurface, game->remote);
++            }
++            break;
+         case SCENE_STACK_COMPOSITE:
+             // The overlay holds the whole frame, so it goes on top of everything.
+             wl_subsurface_place_below(view->subsurface, overlay);
+@@ -617,6 +690,7 @@ draw_inplace(struct scene *scene) {
+     // Objects with negative depth sit behind the game, which fills the window here, so they are
+     // hidden and skipped.
+     draw_objects_above(scene);
++    draw_views(scene);
+ 
+     server_gl_inplace_end(scene->gl);
+     return true;
+@@ -625,15 +699,12 @@ draw_inplace(struct scene *scene) {
+ static bool
+ composite_possible(struct scene *scene) {
+     // The overlay can hold the whole frame when waywall can draw everything the host would: a
+-    // solid background and the game, with no floating views. It is only worth it when the game
+-    // is smaller than the window, so copying it stays cheap.
++    // solid background, the game and the floating views (checked by the caller). It is only
++    // worth it when the game is smaller than the window, so copying it stays cheap.
+     struct server_ui_config *config = scene->ui->config;
+     if (config->background_image || config->background_rgba[3] != 255) {
+         return false;
+     }
+-    if (any_floating_views(scene)) {
+-        return false;
+-    }
+     if (!scene->gl->capture.current) {
+         return false;
+     }
+@@ -688,16 +759,19 @@ static void
+ draw_frame(struct scene *scene) {
+     // The OpenGL context must be current.
+ 
+-    bool content = should_draw_frame(scene);
++    bool any_views;
++    bool views_ok = views_drawable(scene, &any_views);
++    bool content = should_draw_frame(scene) || any_views;
+ 
+-    if (content && draw_inplace(scene)) {
++    if (content && views_ok && draw_inplace(scene)) {
+         // Drawn straight into the game buffer, so the overlay can stay out of the way.
++        restack(scene, SCENE_STACK_INPLACE);
+         scene->skipped_frames = 0;
+         overlay_unmap(scene);
+         return;
+     }
+ 
+-    bool composite = content && composite_possible(scene);
++    bool composite = content && views_ok && composite_possible(scene);
+     if (composite != scene->composite.active) {
+         server_gl_set_opaque(scene->gl, composite);
+         scene->composite.active = composite;
+@@ -760,6 +834,9 @@ draw_frame(struct scene *scene) {
+     glDisable(GL_STENCIL_TEST);
+ 
+     draw_objects_above(scene);
++    if (composite) {
++        draw_views(scene);
++    }
+ 
+     server_gl_swap_buffers(scene->gl);
+     scene->overlay_unmapped = false;
+diff --git a/waywall/server/gl.c b/waywall/server/gl.c
+index 2b7bace..e0c83b5 100644
+--- a/waywall/server/gl.c
++++ b/waywall/server/gl.c
+@@ -6,6 +6,7 @@
+ #include "server/server.h"
+ #include "server/surface.h"
+ #include "server/ui.h"
++#include "server/wl_shm.h"
+ #include "server/wp_linux_dmabuf.h"
+ #include "server/wp_linux_drm_syncobj.h"
+ #include "util/alloc.h"
+@@ -18,6 +19,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/mman.h>
+ #include <unistd.h>
+ #include <wayland-client-core.h>
+ #include <wayland-egl.h>
+@@ -187,7 +189,8 @@ static const char *egl_strerror();
+ static bool gl_checkerr(const char *msg);
+ 
+ static void gl_buffer_destroy(struct gl_buffer *gl_buffer);
+-static struct gl_buffer *gl_buffer_import(struct server_gl *gl, struct server_buffer *buffer);
++static struct gl_buffer *gl_buffer_import(struct server_gl *gl, struct server_buffer *buffer,
++                                          struct wl_list *cache);
+ 
+ static void
+ update_capture(struct server_gl *gl) {
+@@ -207,7 +210,7 @@ update_capture(struct server_gl *gl) {
+     }
+ 
+     // If the given wl_buffer has not yet been imported, try to import it.
+-    gl_buffer = gl_buffer_import(gl, buffer);
++    gl_buffer = gl_buffer_import(gl, buffer, &gl->capture.buffers);
+     if (!gl_buffer) {
+         gl->capture.current = nullptr;
+         return;
+@@ -225,6 +228,121 @@ update_capture(struct server_gl *gl) {
+     gl->capture.current = gl_buffer;
+ }
+ 
++static struct gl_buffer *
++view_dmabuf_find(struct server_gl *gl, struct server_buffer *buffer) {
++    struct gl_buffer *gl_buffer;
++    wl_list_for_each (gl_buffer, &gl->views.buffers, link) {
++        if (gl_buffer->parent == buffer) {
++            return gl_buffer;
++        }
++    }
++    return nullptr;
++}
++
++static bool
++view_shm_current(struct server_gl *gl, struct server_surface *surface) {
++    return gl->views.shm_surface == surface && gl->views.shm_buffer == surface->current.buffer &&
++           gl->views.shm_commits == surface->commits;
++}
++
++static void
++update_view(struct server_gl *gl, struct server_surface *surface) {
++    struct server_buffer *buffer = surface->current.buffer;
++    if (!buffer) {
++        return;
++    }
++
++    if (strcmp(buffer->impl->name, SERVER_BUFFER_DMABUF) == 0) {
++        if (view_dmabuf_find(gl, buffer) || !gl_buffer_import(gl, buffer, &gl->views.buffers)) {
++            return;
++        }
++        if (wl_list_length(&gl->views.buffers) > MAX_CACHED_DMABUF) {
++            struct gl_buffer *oldest = wl_container_of(gl->views.buffers.prev, oldest, link);
++            gl_buffer_destroy(oldest);
++        }
++        return;
++    }
++
++    if (view_shm_current(gl, surface)) {
++        return;
++    }
++
++    int fd;
++    int32_t offset, stride;
++    uint32_t format;
++    if (!server_shm_buffer_get(buffer, &fd, &offset, &stride, &format)) {
++        return;
++    }
++    if (format != WL_SHM_FORMAT_ARGB8888 && format != WL_SHM_FORMAT_XRGB8888) {
++        return;
++    }
++
++    int32_t width, height;
++    server_buffer_get_size(buffer, &width, &height);
++    size_t size = (size_t)offset + (size_t)stride * (size_t)height;
++    void *data = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
++    if (data == MAP_FAILED) {
++        return;
++    }
++
++    eglMakeCurrent(gl->egl.display, EGL_NO_SURFACE, EGL_NO_SURFACE, gl->egl.ctx);
++    if (!gl->views.shm_tex) {
++        glGenTextures(1, &gl->views.shm_tex);
++    }
++    gl_using_texture(GL_TEXTURE_2D, gl->views.shm_tex) {
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        // Upload whole padded rows; the scene samples only the buffer's width.
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_BGRA_EXT, stride / 4, height, 0, GL_BGRA_EXT,
++                     GL_UNSIGNED_BYTE, (const char *)data + offset);
++    }
++    munmap(data, size);
++
++    if (!gl_checkerr("failed to upload shm view")) {
++        gl->views.shm_surface = nullptr;
++        return;
++    }
++    gl->views.shm_surface = surface;
++    gl->views.shm_buffer = buffer;
++    gl->views.shm_commits = surface->commits;
++    gl->views.shm_width = stride / 4;
++    gl->views.shm_height = height;
++}
++
++static void
++update_views(struct server_gl *gl) {
++    // Importing changes the current EGL surface, so it has to happen before the scene draws.
++    struct server_view *view;
++    wl_list_for_each (view, &gl->server->ui->views, link) {
++        if (view->subsurface && !view->current.centered) {
++            update_view(gl, view->surface);
++        }
++    }
++}
++
++GLuint
++server_gl_get_view_texture(struct server_gl *gl, struct server_surface *surface,
++                           int32_t *tex_width, int32_t *tex_height) {
++    struct server_buffer *buffer = surface->current.buffer;
++    if (!buffer) {
++        return 0;
++    }
++
++    struct gl_buffer *gl_buffer = view_dmabuf_find(gl, buffer);
++    if (gl_buffer) {
++        server_buffer_get_size(buffer, tex_width, tex_height);
++        return gl_buffer->texture;
++    }
++    if (view_shm_current(gl, surface)) {
++        *tex_width = gl->views.shm_width;
++        *tex_height = gl->views.shm_height;
++        return gl->views.shm_tex;
++    }
++    return 0;
++}
++
+ static void
+ on_surface_commit(struct wl_listener *listener, void *data) {
+     struct server_gl *gl = wl_container_of(listener, gl, on_surface_commit);
+@@ -232,6 +350,7 @@ on_surface_commit(struct wl_listener *listener, void *data) {
+     // Draw from the new buffer: the host may release the previous one as soon as this commit is
+     // forwarded, while mirror draws sampling it are still queued on the GPU.
+     update_capture(gl);
++    update_views(gl);
+     wl_signal_emit_mutable(&gl->events.frame, nullptr);
+ }
+ 
+@@ -383,7 +502,7 @@ gl_buffer_destroy(struct gl_buffer *gl_buffer) {
+ }
+ 
+ static struct gl_buffer *
+-gl_buffer_import(struct server_gl *gl, struct server_buffer *buffer) {
++gl_buffer_import(struct server_gl *gl, struct server_buffer *buffer, struct wl_list *cache) {
+     if (strcmp(buffer->impl->name, SERVER_BUFFER_DMABUF) != 0) {
+         ww_log(LOG_ERROR, "cannot create server_gl_surface for non-DMABUF buffer");
+         return nullptr;
+@@ -462,7 +581,7 @@ gl_buffer_import(struct server_gl *gl, struct server_buffer *buffer) {
+         }
+     }
+ 
+-    wl_list_insert(&gl->capture.buffers, &gl_buffer->link);
++    wl_list_insert(cache, &gl_buffer->link);
+ 
+     return gl_buffer;
+ 
+@@ -657,6 +776,7 @@ server_gl_create(struct server *server) {
+     }
+ 
+     wl_list_init(&gl->capture.buffers);
++    wl_list_init(&gl->views.buffers);
+ 
+     wl_signal_init(&gl->events.frame);
+ 
+@@ -704,6 +824,12 @@ server_gl_destroy(struct server_gl *gl) {
+     wl_list_for_each_safe (gl_buffer, gl_buffer_tmp, &gl->capture.buffers, link) {
+         gl_buffer_destroy(gl_buffer);
+     }
++    wl_list_for_each_safe (gl_buffer, gl_buffer_tmp, &gl->views.buffers, link) {
++        gl_buffer_destroy(gl_buffer);
++    }
++    if (gl->views.shm_tex) {
++        glDeleteTextures(1, &gl->views.shm_tex);
++    }
+     if (gl->inplace.scratch) {
+         glDeleteTextures(1, &gl->inplace.scratch);
+     }
+diff --git a/waywall/server/surface.c b/waywall/server/surface.c
+index 5922f60..568a540 100644
+--- a/waywall/server/surface.c
++++ b/waywall/server/surface.c
+@@ -157,6 +157,7 @@ surface_commit(struct wl_client *client, struct wl_resource *resource) {
+         surface->role->commit(surface->role_resource);
+     }
+ 
++    surface->commits++;
+     wl_signal_emit_mutable(&surface->events.commit, surface);
+ 
+     if (surface->pending.present & SURFACE_STATE_BUFFER) {
+diff --git a/waywall/server/wl_shm.c b/waywall/server/wl_shm.c
+index 5fddcc0..9f1079c 100644
+--- a/waywall/server/wl_shm.c
++++ b/waywall/server/wl_shm.c
+@@ -4,6 +4,7 @@
+ #include "server/server.h"
+ #include "util/alloc.h"
+ #include "util/prelude.h"
++#include <fcntl.h>
+ #include <inttypes.h>
+ #include <stdlib.h>
+ #include <unistd.h>
+@@ -14,12 +15,20 @@ static constexpr int SRV_SHM_VERSION = 1;
+ 
+ struct shm_buffer_data {
+     int32_t width, height;
++
++    // Kept so waywall can read the pixels itself; the pool may be destroyed first.
++    int fd;
++    int32_t offset, stride;
++    uint32_t format;
+ };
+ 
+ static void
+ shm_buffer_destroy(void *data) {
+     struct shm_buffer_data *buffer_data = data;
+ 
++    if (buffer_data->fd >= 0) {
++        close(buffer_data->fd);
++    }
+     free(buffer_data);
+ }
+ 
+@@ -38,6 +47,24 @@ static const struct server_buffer_impl shm_buffer_impl = {
+     .size = shm_buffer_size,
+ };
+ 
++bool
++server_shm_buffer_get(struct server_buffer *buffer, int *fd, int32_t *offset, int32_t *stride,
++                      uint32_t *format) {
++    if (buffer->impl != &shm_buffer_impl) {
++        return false;
++    }
++    struct shm_buffer_data *buffer_data = buffer->data;
++    if (buffer_data->fd < 0) {
++        return false;
++    }
++
++    *fd = buffer_data->fd;
++    *offset = buffer_data->offset;
++    *stride = buffer_data->stride;
++    *format = buffer_data->format;
++    return true;
++}
++
+ static void
+ shm_pool_resource_destroy(struct wl_resource *resource) {
+     struct server_shm_pool *shm_pool = wl_resource_get_user_data(resource);
+@@ -79,6 +106,10 @@ shm_pool_create_buffer(struct wl_client *client, struct wl_resource *resource, u
+ 
+     buffer_data->width = width;
+     buffer_data->height = height;
++    buffer_data->fd = fcntl(shm_pool->fd, F_DUPFD_CLOEXEC, 0);
++    buffer_data->offset = offset;
++    buffer_data->stride = stride;
++    buffer_data->format = format;
+ 
+     struct wl_resource *buffer_resource = wl_resource_create(client, &wl_buffer_interface, 1, id);
+     check_alloc(buffer_resource);

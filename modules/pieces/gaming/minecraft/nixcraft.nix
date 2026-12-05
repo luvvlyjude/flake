@@ -44,10 +44,17 @@
             fabricLoader.enable = true;
             waywall = {
               enable = true;
-              # Fixes mirror flicker at high fps on NVIDIA; costs ~9% fps while a mirror shows
+              # Direct scanout with tearing, and no mirror flicker on NVIDIA; each patch needs the ones above it
               package = pkgs.waywall.overrideAttrs (old: {
                 patches = (old.patches or [ ]) ++ [
-                  ./waywall-patches/glfinish.patch
+                  ./waywall-patches/0001-gl-glFinish-before-swapping-to-stop-mirror-flicker.patch
+                  ./waywall-patches/0002-surface-forward-opaque-region-to-the-host-compositor.patch
+                  ./waywall-patches/0003-scene-unmap-the-overlay-surface-while-idle.patch
+                  ./waywall-patches/0004-gl-sync-mirror-reads-with-the-game-s-buffers.patch
+                  ./waywall-patches/0005-gl-hand-the-host-a-fence-instead-of-glFinish.patch
+                  ./waywall-patches/0006-scene-draw-into-the-game-buffer-when-it-fills-the-wi.patch
+                  ./waywall-patches/0007-scene-composite-the-whole-frame-when-the-game-is-sma.patch
+                  ./waywall-patches/0008-scene-draw-floating-views-itself.patch
                 ];
               });
             };

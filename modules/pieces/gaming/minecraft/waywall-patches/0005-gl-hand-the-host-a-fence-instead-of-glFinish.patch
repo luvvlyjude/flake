@@ -1,0 +1,256 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Fri, 4 Dec 2026 22:48:35 -0800
+Subject: [PATCH 5/8] gl: hand the host a fence instead of glFinish
+
+glFinish stalls waywall's thread on every frame with mirrors. Instead, export
+a native fence for waywall's GL work and set it as the game surface's acquire
+point on a timeline waywall owns on the host, so the host waits on the GPU.
+
+Falls back to glFinish without EGL_ANDROID_native_fence_sync or explicit sync.
+WAYWALL_NO_FENCE forces the fallback for testing.
+---
+ include/server/gl.h                   |  5 +-
+ include/server/surface.h              |  1 +
+ include/server/wp_linux_drm_syncobj.h |  6 ++-
+ waywall/server/gl.c                   | 45 ++++++++++++++++-
+ waywall/server/wp_linux_drm_syncobj.c | 71 +++++++++++++++++++++++++++
+ 5 files changed, 125 insertions(+), 3 deletions(-)
+
+diff --git a/include/server/gl.h b/include/server/gl.h
+index 5cb92e5..98057d8 100644
+--- a/include/server/gl.h
++++ b/include/server/gl.h
+@@ -28,6 +28,7 @@ struct server_gl {
+         PFNEGLDESTROYIMAGEKHRPROC DestroyImageKHR;
+         PFNEGLGETPLATFORMDISPLAYEXTPROC GetPlatformDisplayEXT;
+         PFNGLEGLIMAGETARGETTEXTURE2DOESPROC ImageTargetTexture2DOES;
++        PFNEGLDUPNATIVEFENCEFDANDROIDPROC DupNativeFenceFDANDROID;
+ 
+         EGLDisplay display;
+         EGLConfig config;
+@@ -50,9 +51,11 @@ struct server_gl {
+         struct server_surface *surface;
+         struct wl_list buffers; // gl_buffer.link
+         struct gl_buffer *current;
+-        bool read; // the current buffer was sampled since the last swap
++        bool read; // the current buffer was sampled since the last signal_game
+     } capture;
+ 
++    EGLSync fence_sync; // last fence handed to the host, kept alive until replaced
++
+     struct wl_listener on_surface_commit;
+     struct wl_listener on_surface_destroy;
+     struct wl_listener on_ui_resize;
+diff --git a/include/server/surface.h b/include/server/surface.h
+index 080388a..fa27f3e 100644
+--- a/include/server/surface.h
++++ b/include/server/surface.h
+@@ -23,6 +23,7 @@ struct server_surface {
+     uint32_t swaps_since_frame_cb;
+ 
+     int acquire_fence; // sync_file for the committed buffer's acquire point, or -1
++    struct wp_linux_drm_syncobj_surface_v1 *syncobj_remote; // host explicit sync object, if any
+ 
+     const struct server_surface_role *role;
+     struct wl_resource *role_resource;
+diff --git a/include/server/wp_linux_drm_syncobj.h b/include/server/wp_linux_drm_syncobj.h
+index fd01807..aed0e93 100644
+--- a/include/server/wp_linux_drm_syncobj.h
++++ b/include/server/wp_linux_drm_syncobj.h
+@@ -49,4 +49,8 @@ struct server_drm_syncobj_timeline {
+ struct server_drm_syncobj_manager *server_drm_syncobj_manager_create(struct server *server);
+ struct server_drm_syncobj_timeline *
+ server_drm_syncobj_timeline_ref(struct server_drm_syncobj_timeline *timeline);
+-void server_drm_syncobj_timeline_unref(struct server_drm_syncobj_timeline *timeline);
+\ No newline at end of file
++void server_drm_syncobj_timeline_unref(struct server_drm_syncobj_timeline *timeline);
++
++// Makes the host wait for sync_file (consumed) before using the surface's next buffer.
++bool server_drm_syncobj_set_acquire_fence(struct server *server, struct server_surface *surface,
++                                          int sync_file);
+diff --git a/waywall/server/gl.c b/waywall/server/gl.c
+index d37971d..e99bbac 100644
+--- a/waywall/server/gl.c
++++ b/waywall/server/gl.c
+@@ -7,6 +7,7 @@
+ #include "server/surface.h"
+ #include "server/ui.h"
+ #include "server/wp_linux_dmabuf.h"
++#include "server/wp_linux_drm_syncobj.h"
+ #include "util/alloc.h"
+ #include "util/log.h"
+ #include "util/prelude.h"
+@@ -15,6 +16,7 @@
+ #include <EGL/eglext.h>
+ #include <spng.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <unistd.h>
+ #include <wayland-client-core.h>
+ #include <wayland-egl.h>
+@@ -571,6 +573,9 @@ server_gl_create(struct server *server) {
+     if (!egl_getproc(&gl->egl.ImageTargetTexture2DOES, "glEGLImageTargetTexture2DOES")) {
+         goto fail_extensions_egl;
+     }
++    // Optional: without it waywall waits for its own drawing on the CPU instead.
++    gl->egl.DupNativeFenceFDANDROID =
++        (PFNEGLDUPNATIVEFENCEFDANDROIDPROC)eglGetProcAddress("eglDupNativeFenceFDANDROID");
+ 
+     // Choose a configuration and create an EGL context.
+     EGLint n = 0;
+@@ -678,6 +683,10 @@ void
+ server_gl_destroy(struct server_gl *gl) {
+     eglMakeCurrent(gl->egl.display, EGL_NO_SURFACE, EGL_NO_SURFACE, gl->egl.ctx);
+ 
++    if (gl->fence_sync != EGL_NO_SYNC) {
++        eglDestroySync(gl->egl.display, gl->fence_sync);
++    }
++
+     // Destroy capture resources.
+     if (gl->capture.surface) {
+         wl_list_remove(&gl->on_surface_commit.link);
+@@ -757,6 +766,40 @@ fail_vert:
+     return nullptr;
+ }
+ 
++static bool
++signal_game(struct server_gl *gl) {
++    // Hand the host a fence for waywall's GPU work on the game buffer instead of waiting for it
++    // on the CPU. The host then waits for both the game and waywall before using the buffer.
++    static int disabled = -1;
++    if (disabled < 0) {
++        disabled = getenv("WAYWALL_NO_FENCE") != nullptr;
++    }
++    if (disabled || !gl->egl.DupNativeFenceFDANDROID || !gl->capture.surface) {
++        return false;
++    }
++
++    EGLSync sync =
++        eglCreateSync(gl->egl.display, EGL_SYNC_NATIVE_FENCE_ANDROID, (EGLAttrib[]){EGL_NONE});
++    if (sync == EGL_NO_SYNC) {
++        return false;
++    }
++    glFlush();
++    int fd = gl->egl.DupNativeFenceFDANDROID(gl->egl.display, sync);
++
++    // Destroying a native fence sync before it signals may upset the NVIDIA driver, so keep it
++    // until the next one replaces it.
++    if (gl->fence_sync != EGL_NO_SYNC) {
++        eglDestroySync(gl->egl.display, gl->fence_sync);
++    }
++    gl->fence_sync = sync;
++
++    if (fd < 0) {
++        return false;
++    }
++
++    return server_drm_syncobj_set_acquire_fence(gl->server, gl->capture.surface, fd);
++}
++
+ static void
+ wait_acquire(struct server_gl *gl) {
+     // The game may still be rendering the new buffer, so wait for its acquire fence before the
+@@ -813,7 +856,7 @@ void
+ server_gl_swap_buffers(struct server_gl *gl) {
+     // Mirrors flicker at high FPS on NVIDIA if the game can reuse a buffer while waywall still
+     // reads it, so hold the host back until the reads are done.
+-    if (gl->capture.read) {
++    if (gl->capture.read && !signal_game(gl)) {
+         glFinish();
+     }
+     gl->capture.read = false;
+diff --git a/waywall/server/wp_linux_drm_syncobj.c b/waywall/server/wp_linux_drm_syncobj.c
+index 474b712..5bf41b3 100644
+--- a/waywall/server/wp_linux_drm_syncobj.c
++++ b/waywall/server/wp_linux_drm_syncobj.c
+@@ -122,11 +122,79 @@ fail_create:
+     return out;
+ }
+ 
++// A timeline waywall owns on the host, for handing it fences of waywall's own GPU work.
++// shortcut: one per process, which assumes a single server.
++static struct {
++    uint32_t handle;
++    struct wp_linux_drm_syncobj_timeline_v1 *remote;
++    uint64_t point;
++} own_timeline;
++
++bool
++server_drm_syncobj_set_acquire_fence(struct server *server, struct server_surface *surface,
++                                     int sync_file) {
++    bool ok = false;
++    int drm_fd = drm_fd_get();
++    if (drm_fd < 0 || !surface->syncobj_remote || !server->backend->linux_drm_syncobj_manager) {
++        goto out;
++    }
++
++    if (!own_timeline.remote) {
++        struct drm_syncobj_create create = {};
++        if (ioctl(drm_fd, DRM_IOCTL_SYNCOBJ_CREATE, &create) != 0) {
++            goto out;
++        }
++        struct drm_syncobj_handle exported = {.handle = create.handle, .fd = -1};
++        if (ioctl(drm_fd, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &exported) != 0) {
++            ioctl(drm_fd, DRM_IOCTL_SYNCOBJ_DESTROY,
++                  &(struct drm_syncobj_destroy){.handle = create.handle});
++            goto out;
++        }
++        own_timeline.remote = wp_linux_drm_syncobj_manager_v1_import_timeline(
++            server->backend->linux_drm_syncobj_manager, exported.fd);
++        close(exported.fd);
++        check_alloc(own_timeline.remote);
++        own_timeline.handle = create.handle;
++    }
++
++    // A sync_file can only be imported into a binary syncobj, so go through one.
++    struct drm_syncobj_create binary = {};
++    if (ioctl(drm_fd, DRM_IOCTL_SYNCOBJ_CREATE, &binary) != 0) {
++        goto out;
++    }
++    uint64_t point = own_timeline.point + 1;
++    struct drm_syncobj_handle imported = {
++        .handle = binary.handle,
++        .flags = DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE,
++        .fd = sync_file,
++    };
++    struct drm_syncobj_transfer transfer = {
++        .src_handle = binary.handle,
++        .dst_handle = own_timeline.handle,
++        .dst_point = point,
++    };
++    if (ioctl(drm_fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &imported) == 0 &&
++        ioctl(drm_fd, DRM_IOCTL_SYNCOBJ_TRANSFER, &transfer) == 0) {
++        own_timeline.point = point;
++        wp_linux_drm_syncobj_surface_v1_set_acquire_point(
++            surface->syncobj_remote, own_timeline.remote, (uint32_t)(point >> 32),
++            (uint32_t)(point & 0xFFFFFFFF));
++        ok = true;
++    }
++    ioctl(drm_fd, DRM_IOCTL_SYNCOBJ_DESTROY, &(struct drm_syncobj_destroy){.handle = binary.handle});
++
++out:
++    close(sync_file);
++    return ok;
++}
++
+ static void
+ on_surface_commit(struct wl_listener *listener, void *data) {
+     struct server_drm_syncobj_surface *syncobj_surface =
+         wl_container_of(listener, syncobj_surface, on_surface_commit);
+ 
++    syncobj_surface->parent->syncobj_remote = syncobj_surface->remote;
++
+     if (syncobj_surface->pending.present & SYNCOBJ_SURFACE_STATE_ACQUIRE) {
+         // Lets waywall's own GL (mirrors) wait for the game to finish rendering this buffer.
+         struct server_surface *surface = syncobj_surface->parent;
+@@ -179,6 +247,9 @@ drm_syncobj_surface_resource_destroy(struct wl_resource *resource) {
+     syncobj_state_reset(&syncobj_surface->pending);
+     syncobj_state_reset(&syncobj_surface->current);
+ 
++    if (syncobj_surface->parent) {
++        syncobj_surface->parent->syncobj_remote = nullptr;
++    }
+     wp_linux_drm_syncobj_surface_v1_destroy(syncobj_surface->remote);
+ 
+     wl_list_remove(&syncobj_surface->on_surface_commit.link);
