@@ -293,11 +293,11 @@
     "legal-mods": {
       "flake": false,
       "locked": {
-        "lastModified": 1796527841,
-        "narHash": "sha256-01y1bMg9m32yumTxZzTvAaQDvHWmRICaOR2da4Paqws=",
+        "lastModified": 1796542052,
+        "narHash": "sha256-Q1xptFK0qLiKKA+Cvk9bbgvKtxZNrz9y1qRccdgx+Fw=",
         "owner": "Minecraft-Java-Edition-Speedrunning",
         "repo": "legal-mods",
-        "rev": "862df8672efd646247966732d197548e3a2c2593",
+        "rev": "954c12d24606ce5a5bc3b05bbe764ba8b10211c1",
         "type": "github"
       },
       "original": {
