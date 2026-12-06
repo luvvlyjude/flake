@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sat, 5 Dec 2026 18:23:45 -0800
+Subject: [PATCH 04/16] scene: draw at most one frame per host frame callback
+
+waywall drew and swapped its surface for every game frame, which at high FPS is several times more often than the host can show it. Skip drawing while the last frame hasn't been shown, so mirrors update at the host's rate, trailing the game by at most one host frame. After 64 skipped frames, draw anyway in case the host stopped sending frame callbacks.
+---
+ include/server/gl.h |  2 ++
+ waywall/scene.c     |  4 ++++
+ waywall/server/gl.c | 14 ++++++++++++++
+ 3 files changed, 20 insertions(+)
+
+diff --git a/include/server/gl.h b/include/server/gl.h
+index 11a61ac..5ef6aef 100644
+--- a/include/server/gl.h
++++ b/include/server/gl.h
+@@ -45,6 +45,7 @@ struct server_gl {
+ 
+         struct wl_callback *frame_callback;
+         uint32_t swaps_since_frame_cb;
++        uint32_t frames_skipped; // since the last drawn frame, see server_gl_should_draw
+     } surface;
+ 
+     struct {
+@@ -82,6 +83,7 @@ struct server_gl_shader *server_gl_compile(struct server_gl *gl, const char *ver
+ GLuint server_gl_get_capture(struct server_gl *gl);
+ void server_gl_get_capture_size(struct server_gl *gl, int32_t *width, int32_t *height);
+ void server_gl_set_capture(struct server_gl *gl, struct server_surface *surface);
++bool server_gl_should_draw(struct server_gl *gl);
+ void server_gl_swap_buffers(struct server_gl *gl);
+ 
+ void server_gl_shader_destroy(struct server_gl_shader *shader);
+diff --git a/waywall/scene.c b/waywall/scene.c
+index c48ed43..95966d9 100644
+--- a/waywall/scene.c
++++ b/waywall/scene.c
+@@ -301,6 +301,10 @@ static void
+ on_gl_frame(struct wl_listener *listener, void *data) {
+     struct scene *scene = wl_container_of(listener, scene, on_gl_frame);
+ 
++    if (!server_gl_should_draw(scene->gl)) {
++        return;
++    }
++
+     server_gl_with(scene->gl, true) {
+         draw_frame(scene);
+     }
+diff --git a/waywall/server/gl.c b/waywall/server/gl.c
+index 7d3d5d2..6c05e45 100644
+--- a/waywall/server/gl.c
++++ b/waywall/server/gl.c
+@@ -98,6 +98,7 @@
+ 
+ static constexpr uint64_t DRM_FORMAT_MOD_INVALID = 0xFFFFFFFFFFFFFFF;
+ static constexpr int MAX_CACHED_DMABUF = 4;
++static constexpr uint32_t MAX_SKIPPED_FRAMES = 64;
+ 
+ #define ww_log_egl(lvl, fmt, ...)                                                                  \
+     util_log(lvl, "[%s:%d] " fmt ": %s", __FILE__, __LINE__, ##__VA_ARGS__, egl_strerror())
+@@ -847,6 +848,19 @@ server_gl_set_capture(struct server_gl *gl, struct server_surface *surface) {
+     wl_signal_add(&surface->events.destroy, &gl->on_surface_destroy);
+ }
+ 
++bool
++server_gl_should_draw(struct server_gl *gl) {
++    // The host shows only the newest frame, so drawing another before the last one was shown is
++    // wasted work. Draw anyway now and then, in case the host stops sending frame callbacks.
++    if (gl->surface.frame_callback && gl->surface.frames_skipped < MAX_SKIPPED_FRAMES) {
++        gl->surface.frames_skipped++;
++        return false;
++    }
++
++    gl->surface.frames_skipped = 0;
++    return true;
++}
++
+ void
+ server_gl_swap_buffers(struct server_gl *gl) {
+     if (gl->capture.read && gl->capture.explicit_sync) {

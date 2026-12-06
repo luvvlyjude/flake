@@ -1,0 +1,333 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sat, 5 Dec 2026 18:55:22 -0800
+Subject: [PATCH 06/16] scene: tell the host which parts of the surface changed
+
+waywall swapped its full-window surface without damage, so the host recomposited the whole output for every frame, even though mirrors, images and text cover a small part of it. Swap with damage covering what was drawn this frame and the last one.
+
+The buffer is still drawn in full, so no buffer age tracking is needed. Assumes vertex shaders keep vertices inside each object's destination box, as the default one does.
+---
+ include/scene.h     |  6 ++++
+ include/server/gl.h |  6 ++--
+ waywall/scene.c     | 88 +++++++++++++++++++++++++++++++++++++++++----
+ waywall/server/gl.c | 41 +++++++++++++++++++--
+ 4 files changed, 129 insertions(+), 12 deletions(-)
+
+diff --git a/include/scene.h b/include/scene.h
+index 2094e76..a85dc29 100644
+--- a/include/scene.h
++++ b/include/scene.h
+@@ -47,6 +47,12 @@ struct scene {
+ 
+     int skipped_frames;
+ 
++    // Areas drawn this frame and last frame, so the host only recomposites what changed.
++    struct {
++        struct wl_array current, previous; // struct box
++        int32_t width, height;             // render size of the last frame
++    } damage;
++
+     struct wl_listener on_gl_frame;
+ };
+ 
+diff --git a/include/server/gl.h b/include/server/gl.h
+index 5ef6aef..679b113 100644
+--- a/include/server/gl.h
++++ b/include/server/gl.h
+@@ -28,7 +28,8 @@ struct server_gl {
+         PFNEGLDESTROYIMAGEKHRPROC DestroyImageKHR;
+         PFNEGLGETPLATFORMDISPLAYEXTPROC GetPlatformDisplayEXT;
+         PFNGLEGLIMAGETARGETTEXTURE2DOESPROC ImageTargetTexture2DOES;
+-        PFNEGLDUPNATIVEFENCEFDANDROIDPROC DupNativeFenceFDANDROID; // optional
++        PFNEGLDUPNATIVEFENCEFDANDROIDPROC DupNativeFenceFDANDROID;   // optional
++        PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC SwapBuffersWithDamage;    // optional, KHR or EXT
+ 
+         EGLDisplay display;
+         EGLConfig config;
+@@ -46,6 +47,7 @@ struct server_gl {
+         struct wl_callback *frame_callback;
+         uint32_t swaps_since_frame_cb;
+         uint32_t frames_skipped; // since the last drawn frame, see server_gl_should_draw
++        bool full_damage;        // a frame was drawn but not swapped
+     } surface;
+ 
+     struct {
+@@ -84,7 +86,7 @@ GLuint server_gl_get_capture(struct server_gl *gl);
+ void server_gl_get_capture_size(struct server_gl *gl, int32_t *width, int32_t *height);
+ void server_gl_set_capture(struct server_gl *gl, struct server_surface *surface);
+ bool server_gl_should_draw(struct server_gl *gl);
+-void server_gl_swap_buffers(struct server_gl *gl);
++void server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size_t count);
+ 
+ void server_gl_shader_destroy(struct server_gl_shader *shader);
+ void server_gl_shader_use(struct server_gl_shader *shader);
+diff --git a/waywall/scene.c b/waywall/scene.c
+index 66df2f9..9c3cd7c 100644
+--- a/waywall/scene.c
++++ b/waywall/scene.c
+@@ -49,6 +49,10 @@ struct scene_object {
+     struct scene *parent;
+     enum scene_object_type type;
+     int32_t depth;
++
++    // The area the object draws to. shortcut: assumes vertex shaders keep vertices in place, as
++    // the default one does; a shader that moves them can leave stale pixels outside this box.
++    struct box bounds;
+ };
+ 
+ struct scene_image {
+@@ -213,9 +217,65 @@ mirror_render(struct scene_object *object) {
+     }
+ }
+ 
++static void
++box_extend(struct box *dst, const struct box *src) {
++    if (dst->width == 0 || dst->height == 0) {
++        *dst = *src;
++        return;
++    }
++
++    int32_t x1 = dst->x < src->x ? dst->x : src->x;
++    int32_t y1 = dst->y < src->y ? dst->y : src->y;
++    int32_t x2 = dst->x + dst->width;
++    int32_t y2 = dst->y + dst->height;
++    if (src->x + src->width > x2) {
++        x2 = src->x + src->width;
++    }
++    if (src->y + src->height > y2) {
++        y2 = src->y + src->height;
++    }
++
++    *dst = (struct box){x1, y1, x2 - x1, y2 - y1};
++}
++
++static void
++damage_add(struct scene *scene, const struct box *box) {
++    if (box->width <= 0 || box->height <= 0) {
++        return;
++    }
++
++    struct box *slot = wl_array_add(&scene->damage.current, sizeof(*slot));
++    check_alloc(slot);
++    *slot = *box;
++}
++
++// Swaps with damage covering what was drawn this frame and last frame, so areas that were cleared
++// are updated too.
++static void
++damage_swap(struct scene *scene) {
++    bool resized = scene->ui->render_width != scene->damage.width ||
++                   scene->ui->render_height != scene->damage.height;
++    scene->damage.width = scene->ui->render_width;
++    scene->damage.height = scene->ui->render_height;
++
++    struct wl_array *current = &scene->damage.current, *previous = &scene->damage.previous;
++    struct box *boxes = wl_array_add(previous, current->size);
++    check_alloc(boxes);
++    memcpy(boxes, current->data, current->size);
++
++    // A new size means a new buffer, which must be damaged in full. Empty damage also means full.
++    size_t count = resized ? 0 : previous->size / sizeof(struct box);
++    server_gl_swap_buffers(scene->gl, previous->data, count);
++
++    struct wl_array tmp = *previous;
++    *previous = *current;
++    *current = tmp;
++    current->size = 0;
++}
++
+ static size_t
+ text_build(GLuint vbo, struct scene *scene, const char *data,
+-           const struct scene_text_options *options) {
++           const struct scene_text_options *options, struct box *bounds) {
+     // The OpenGL context must be current.
+ 
+     size_t vtxcount = strlen(data) * 6;
+@@ -225,6 +285,7 @@ text_build(GLuint vbo, struct scene *scene, const char *data,
+ 
+     int32_t x = options->x;
+     int32_t y = options->y;
++    *bounds = (struct box){};
+ 
+     for (const char *c = data; *c != '\0'; c++) {
+         if (*c == '\n') {
+@@ -252,6 +313,7 @@ text_build(GLuint vbo, struct scene *scene, const char *data,
+ 
+         rect_build(ptr, &src, &dst, (float[4]){1.0, 1.0, 1.0, 1.0}, options->rgba);
+         ptr += 6;
++        box_extend(bounds, &dst);
+ 
+         x += FONT_CHAR_WIDTH * options->size_multiplier;
+     }
+@@ -365,6 +427,8 @@ object_release(struct scene_object *object) {
+ 
+ static void
+ object_render(struct scene_object *object) {
++    damage_add(object->parent, &object->bounds);
++
+     switch (object->type) {
+     case SCENE_OBJECT_IMAGE:
+         image_render(object);
+@@ -489,10 +553,13 @@ draw_debug_text(struct scene *scene) {
+     glUniform2f(scene->shaders.data[0].shader_u_src_size, ATLAS_WIDTH, ATLAS_HEIGHT);
+ 
+     const char *str = util_debug_str();
++    struct box bounds;
+     scene->buffers.debug_vtxcount = text_build(
+         scene->buffers.debug, scene, str,
+         &(struct scene_text_options){
+-            .x = 8, .y = 8, .rgba = {1, 1, 1, 1}, .size_multiplier = 1, .shader_name = nullptr});
++            .x = 8, .y = 8, .rgba = {1, 1, 1, 1}, .size_multiplier = 1, .shader_name = nullptr},
++        &bounds);
++    damage_add(scene, &bounds);
+ 
+     gl_using_buffer(GL_ARRAY_BUFFER, scene->buffers.debug) {
+         gl_using_texture(GL_TEXTURE_2D, scene->buffers.font_tex) {
+@@ -537,13 +604,13 @@ draw_frame(struct scene *scene) {
+     glDisable(GL_STENCIL_TEST);
+ 
+     wl_list_for_each (object, &scene->objects.unsorted_mirrors, link) {
+-        mirror_render(object);
++        object_render(object);
+     }
+     wl_list_for_each (object, &scene->objects.unsorted_images, link) {
+-        image_render(object);
++        object_render(object);
+     }
+     wl_list_for_each (object, &scene->objects.unsorted_text, link) {
+-        text_render(object);
++        object_render(object);
+     }
+     wl_list_for_each (object, &scene->objects.sorted, link) {
+         if (object->depth >= 0) {
+@@ -556,7 +623,7 @@ draw_frame(struct scene *scene) {
+     }
+ 
+     glUseProgram(0);
+-    server_gl_swap_buffers(scene->gl);
++    damage_swap(scene);
+ }
+ 
+ static void
+@@ -770,6 +837,9 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
+     wl_list_init(&scene->objects.unsorted_mirrors);
+     wl_list_init(&scene->objects.unsorted_text);
+ 
++    wl_array_init(&scene->damage.current);
++    wl_array_init(&scene->damage.previous);
++
+     return scene;
+ 
+ fail_compile_texture_copy:
+@@ -798,6 +868,8 @@ scene_destroy(struct scene *scene) {
+ 
+     wl_list_remove(&scene->on_gl_frame.link);
+ 
++    wl_array_release(&scene->damage.current);
++    wl_array_release(&scene->damage.previous);
+     free(scene);
+ }
+ 
+@@ -820,6 +892,7 @@ scene_add_image(struct scene *scene, const struct scene_image_options *options,
+     image_build(image, scene, options, image->width, image->height);
+ 
+     image->object.depth = options->depth;
++    image->object.bounds = options->dst;
+     object_add(scene, (struct scene_object *)image, SCENE_OBJECT_IMAGE);
+ 
+     return image;
+@@ -839,6 +912,7 @@ scene_add_mirror(struct scene *scene, const struct scene_mirror_options *options
+     mirror_build(mirror, options, scene);
+ 
+     mirror->object.depth = options->depth;
++    mirror->object.bounds = options->dst;
+     object_add(scene, (struct scene_object *)mirror, SCENE_OBJECT_MIRROR);
+ 
+     return mirror;
+@@ -859,7 +933,7 @@ scene_add_text(struct scene *scene, const char *data, const struct scene_text_op
+         glGenBuffers(1, &text->vbo);
+         ww_assert(text->vbo);
+ 
+-        text->vtxcount = text_build(text->vbo, scene, data, options);
++        text->vtxcount = text_build(text->vbo, scene, data, options, &text->object.bounds);
+     }
+ 
+     text->object.depth = options->depth;
+diff --git a/waywall/server/gl.c b/waywall/server/gl.c
+index 6c05e45..553c888 100644
+--- a/waywall/server/gl.c
++++ b/waywall/server/gl.c
+@@ -622,6 +622,13 @@ server_gl_create(struct server *server) {
+     if (strstr(egl_extensions, "EGL_ANDROID_native_fence_sync")) {
+         egl_getproc(&gl->egl.DupNativeFenceFDANDROID, "eglDupNativeFenceFDANDROID");
+     }
++    // Optional: without it, the host recomposites all of waywall's surface on every frame.
++    if (strstr(egl_extensions, "EGL_KHR_swap_buffers_with_damage")) {
++        egl_getproc(&gl->egl.SwapBuffersWithDamage, "eglSwapBuffersWithDamageKHR");
++    } else if (strstr(egl_extensions, "EGL_EXT_swap_buffers_with_damage")) {
++        egl_getproc(&gl->egl.SwapBuffersWithDamage, "eglSwapBuffersWithDamageEXT");
++    }
++    ww_log(LOG_INFO, "swap with damage: %s", gl->egl.SwapBuffersWithDamage ? "yes" : "no");
+ 
+     // Choose a configuration and create an EGL context.
+     EGLint n = 0;
+@@ -684,7 +691,7 @@ server_gl_create(struct server *server) {
+     server_gl_with(gl, true) {
+         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+         glClearColor(0, 0, 0, 0);
+-        server_gl_swap_buffers(gl);
++        server_gl_swap_buffers(gl, nullptr, 0);
+     }
+ 
+     gl->on_ui_resize.notify = on_ui_resize;
+@@ -861,8 +868,30 @@ server_gl_should_draw(struct server_gl *gl) {
+     return true;
+ }
+ 
++// Swaps, telling the host only damage (in render coordinates) changed. No damage means all of it.
++static void
++swap_with_damage(struct server_gl *gl, const struct box *damage, size_t count) {
++    if (!gl->egl.SwapBuffersWithDamage || count == 0) {
++        eglSwapBuffers(gl->egl.display, gl->surface.egl);
++        return;
++    }
++
++    // EGL damage rectangles start at the bottom left.
++    int32_t height = gl->server->ui->render_height;
++    EGLint *rects = zalloc(count * 4, sizeof(*rects));
++    for (size_t i = 0; i < count; i++) {
++        rects[i * 4 + 0] = damage[i].x;
++        rects[i * 4 + 1] = height - (damage[i].y + damage[i].height);
++        rects[i * 4 + 2] = damage[i].width;
++        rects[i * 4 + 3] = damage[i].height;
++    }
++
++    gl->egl.SwapBuffersWithDamage(gl->egl.display, gl->surface.egl, rects, (EGLint)count);
++    free(rects);
++}
++
+ void
+-server_gl_swap_buffers(struct server_gl *gl) {
++server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size_t count) {
+     if (gl->capture.read && gl->capture.explicit_sync) {
+         server_drm_syncobj_read_end(gl->server->drm_syncobj, gl->capture.surface,
+                                     capture_read_fence(gl));
+@@ -878,11 +907,17 @@ server_gl_swap_buffers(struct server_gl *gl) {
+         wl_callback_add_listener(gl->surface.frame_callback, &frame_callback_listener, gl);
+     }
+     if (gl->surface.swaps_since_frame_cb > 64) {
++        // The host never sees this frame, so damage relative to it would be wrong.
++        gl->surface.full_damage = true;
+         return;
+     }
++    if (gl->surface.full_damage) {
++        gl->surface.full_damage = false;
++        count = 0;
++    }
+ 
+     eglSwapInterval(gl->egl.display, 0);
+-    eglSwapBuffers(gl->egl.display, gl->surface.egl);
++    swap_with_damage(gl, damage, count);
+ }
+ 
+ void

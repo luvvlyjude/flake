@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sat, 5 Dec 2026 18:23:08 -0800
+Subject: [PATCH 03/16] gl: cache more imported game buffers
+
+The game's swapchain can have more buffers than the 3 waywall kept imported, which made every frame with mirrors import a buffer (EGLImage and texture) and destroy another.
+---
+ waywall/server/gl.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/waywall/server/gl.c b/waywall/server/gl.c
+index df90990..7d3d5d2 100644
+--- a/waywall/server/gl.c
++++ b/waywall/server/gl.c
+@@ -97,7 +97,7 @@
+  */
+ 
+ static constexpr uint64_t DRM_FORMAT_MOD_INVALID = 0xFFFFFFFFFFFFFFF;
+-static constexpr int MAX_CACHED_DMABUF = 2;
++static constexpr int MAX_CACHED_DMABUF = 4;
+ 
+ #define ww_log_egl(lvl, fmt, ...)                                                                  \
+     util_log(lvl, "[%s:%d] " fmt ": %s", __FILE__, __LINE__, ##__VA_ARGS__, egl_strerror())

@@ -8,7 +8,7 @@
     };
 
   flake.homeModules.waywall =
-    { config, ... }:
+    { config, pkgs, ... }:
     {
       imports = [ inputs.mcsr-nixos.homeManagerModules.waywall ];
 
@@ -25,7 +25,13 @@
       #   };
       # };
 
-      home.packages = [ config.nixcraft.client.shared.waywall.package ];
+      home.packages = [
+        config.nixcraft.client.shared.waywall.package
+        # summary of the last run's stats.patch lines, per mode
+        (pkgs.writeShellScriptBin "waywall-stats" ''
+          exec ${pkgs.gawk}/bin/awk -f ${./waywall-patches/stats.awk} "''${1:-$HOME/.local/state/waywall/wrap-0}"
+        '')
+      ];
 
       home.file = {
         # live-editable while tuning; back to ./waywall-config when settled

@@ -1,0 +1,324 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sat, 5 Dec 2026 21:20:29 -0800
+Subject: [PATCH 14/16] scene: let the host draw the cursor when the game is
+ too slow for it
+
+A cursor drawn into game frames is up to a frame gap old, while the host cursor moves with the mouse but costs a composite. Once per refresh, waywall counts the game frames during it and draws the cursor itself only with at least experimental.cursor_frames_per_refresh of them (default 2, which keeps it under half a refresh old); below that the host draws it. When no game frame comes for two refreshes, waywall hands over at once: the host cursor first, since it shows at once, then a cover over the cursor stuck in the last game frame, made from the game pixels saved from under it. Taking it back, it hides the host cursor a game frame later, so there is never a frame without one.
+---
+ include/config/config.h |   1 +
+ include/scene.h         |  13 ++++
+ waywall/config/config.c |  10 +++
+ waywall/scene.c         | 157 +++++++++++++++++++++++++++++++++++++++-
+ waywall/wrap.c          |   1 +
+ 5 files changed, 179 insertions(+), 3 deletions(-)
+
+diff --git a/include/config/config.h b/include/config/config.h
+index f5f6a56..9418ed2 100644
+--- a/include/config/config.h
++++ b/include/config/config.h
+@@ -11,6 +11,7 @@ struct config {
+         bool jit;
+         bool tearing;
+         bool draw_cursor;
++        int32_t cursor_frames_per_refresh;
+     } experimental;
+ 
+     struct {
+diff --git a/include/scene.h b/include/scene.h
+index a303b5c..b4633f4 100644
+--- a/include/scene.h
++++ b/include/scene.h
+@@ -51,10 +51,23 @@ struct scene {
+     // waywall's own cursor, drawn while drawing in place (experimental.draw_cursor).
+     struct {
+         bool enabled, drawn;
++        bool was_drawn; // in the previous game frame
++        uint32_t frames_per_refresh; // fewest game frames per refresh to draw it into them
+         uint32_t generation; // server_cursor.generation the texture was loaded for
+         int size;
+         unsigned int tex;
+         int32_t width, height, hotspot_x, hotspot_y;
++
++        // Whether the host draws the cursor instead, see cursor_choose and on_cursor_stall.
++        struct wl_event_source *stall_timer;
++        bool handed_off;
++        uint64_t window_start_ns; // start of the current refresh-long window, 0 if none
++        uint32_t window_frames;   // game frames since then
++
++        // Game pixels under the cursor in the last frame (opaque), to cover it during a stall.
++        unsigned int under_tex;
++        int32_t under_tex_width, under_tex_height;
++        struct box under; // where they came from, clamped to the frame
+     } cursor;
+ 
+     // How the host's floating window subsurfaces were last ordered, see restack.
+diff --git a/waywall/config/config.c b/waywall/config/config.c
+index 8a24ed7..f62d821 100644
+--- a/waywall/config/config.c
++++ b/waywall/config/config.c
+@@ -28,6 +28,7 @@ static const struct config defaults = {
+             .jit = false,
+             .tearing = false,
+             .draw_cursor = false,
++            .cursor_frames_per_refresh = 2,
+         },
+     .window =
+         {
+@@ -521,6 +522,15 @@ process_config_experimental(struct config *cfg) {
+         return 1;
+     }
+ 
++    if (get_int(cfg, "cursor_frames_per_refresh", &cfg->experimental.cursor_frames_per_refresh,
++                "experimental.cursor_frames_per_refresh", false) != 0) {
++        return 1;
++    }
++    if (cfg->experimental.cursor_frames_per_refresh < 1) {
++        ww_log(LOG_ERROR, "'experimental.cursor_frames_per_refresh' must be a positive integer");
++        return 1;
++    }
++
+     return 0;
+ }
+ 
+diff --git a/waywall/scene.c b/waywall/scene.c
+index c6d78a0..14f8c82 100644
+--- a/waywall/scene.c
++++ b/waywall/scene.c
+@@ -1,4 +1,5 @@
+ #include "scene.h"
++#include "server/backend.h"
+ #include "server/cursor.h"
+ #include "server/gl.h"
+ #include "server/server.h"
+@@ -13,6 +14,7 @@
+ #include "util/prelude.h"
+ #include <GLES2/gl2.h>
+ #include <spng.h>
++#include <time.h>
+ #include <wayland-client-protocol.h>
+ 
+ static constexpr int PACKED_ATLAS_SIZE = 4096;
+@@ -107,6 +109,10 @@ static void draw_frame(struct scene *scene);
+ static bool draw_inplace(struct scene *scene);
+ static bool floating_views(struct scene *scene, bool *ready);
+ static bool cursor_wanted(struct scene *scene);
++static void cursor_choose(struct scene *scene, bool wanted);
++static uint64_t now_ns();
++static uint64_t refresh_period_ns(struct scene *scene);
++static int on_cursor_stall(void *data);
+ static void restack(struct scene *scene, bool inplace);
+ static void draw_objects_above(struct scene *scene);
+ static void draw_vertex_list(struct scene_shader *shader, size_t num_vertices);
+@@ -396,10 +402,23 @@ on_gl_frame(struct wl_listener *listener, void *data) {
+     // Drawn into the game buffer, which needs no blank frames afterwards. Never throttled, since
+     // every game frame has to carry the scene.
+     scene->cursor.drawn = false;
++    cursor_choose(scene, cursor);
+     bool inplace = (content || views || cursor) && views_ready && draw_inplace(scene);
+ 
+-    // Hide the host's cursor only while waywall draws its own, so there is always exactly one.
+-    server_cursor_set_drawn(scene->ui->server->cursor, scene->cursor.drawn);
++    // Hide the host's cursor only while waywall draws its own. On taking it back, wait a game frame:
++    // the host hides its cursor at once, but this frame shows only once the game has rendered it, so
++    // hiding now could leave a frame with no cursor. Both cursors are in the same spot meanwhile.
++    server_cursor_set_drawn(scene->ui->server->cursor,
++                            scene->cursor.drawn && scene->cursor.was_drawn);
++
++    // Two refreshes without a game frame mean at least one refresh showed a stale cursor, whatever
++    // their timing. Only touched while drawing the cursor, since it is a syscall per game frame.
++    if (scene->cursor.drawn || scene->cursor.was_drawn) {
++        uint64_t stall_ms = (2 * refresh_period_ns(scene) + 999999) / 1000000;
++        wl_event_source_timer_update(scene->cursor.stall_timer,
++                                     scene->cursor.drawn ? (int)stall_ms : 0);
++    }
++    scene->cursor.was_drawn = scene->cursor.drawn;
+     restack(scene, inplace);
+     if (inplace) {
+         server_gl_unmap(scene->gl);
+@@ -814,11 +833,135 @@ cursor_load(struct scene *scene, int size) {
+     return true;
+ }
+ 
++static uint64_t
++now_ns() {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec;
++}
++
++static uint64_t
++refresh_period_ns(struct scene *scene) {
++    // The refresh rate is in mHz.
++    return 1000000000000 / (uint64_t)server_backend_get_refresh(scene->ui->server->backend);
++}
++
++static void
++cursor_save_under(struct scene *scene, const struct box *dst) {
++    // The game buffer must be bound. Its rows are top-down, like the box.
++
++    int32_t x1 = dst->x > 0 ? dst->x : 0;
++    int32_t y1 = dst->y > 0 ? dst->y : 0;
++    int32_t x2 = dst->x + dst->width < scene->ui->render_width ? dst->x + dst->width
++                                                               : scene->ui->render_width;
++    int32_t y2 = dst->y + dst->height < scene->ui->render_height ? dst->y + dst->height
++                                                                 : scene->ui->render_height;
++    if (x2 <= x1 || y2 <= y1) {
++        scene->cursor.under = (struct box){};
++        return;
++    }
++    scene->cursor.under = (struct box){x1, y1, x2 - x1, y2 - y1};
++
++    if (scene->cursor.under_tex_width != dst->width ||
++        scene->cursor.under_tex_height != dst->height) {
++        glDeleteTextures(1, &scene->cursor.under_tex);
++        scene->cursor.under_tex = 0;
++    }
++    if (!scene->cursor.under_tex) {
++        scene->cursor.under_tex_width = dst->width;
++        scene->cursor.under_tex_height = dst->height;
++
++        glGenTextures(1, &scene->cursor.under_tex);
++        gl_using_texture(GL_TEXTURE_2D, scene->cursor.under_tex) {
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++            // RGB, so it samples opaque whatever alpha the game left.
++            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, dst->width, dst->height, 0, GL_RGB,
++                         GL_UNSIGNED_BYTE, nullptr);
++        }
++    }
++
++    gl_using_texture(GL_TEXTURE_2D, scene->cursor.under_tex) {
++        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, x1, y1, x2 - x1, y2 - y1);
++    }
++}
++
++// The game stalled, so the cursor drawn into its last frame is stuck. Let the host draw a live
++// cursor until the game is back, and cover the stuck one with the pixels saved from under it. The
++// host's cursor goes first, since it shows at once while the cover waits for the GPU.
++static int
++on_cursor_stall(void *data) {
++    struct scene *scene = data;
++    if (!scene->cursor.drawn) {
++        return 0;
++    }
++    server_cursor_set_drawn(scene->ui->server->cursor, false);
++
++    server_gl_with(scene->gl, true) {
++        glClearColor(0, 0, 0, 0);
++        glClear(GL_COLOR_BUFFER_BIT);
++        glViewport(0, 0, scene->ui->render_width, scene->ui->render_height);
++
++        struct box *under = &scene->cursor.under;
++        if (under->width > 0) {
++            glDisable(GL_BLEND);
++            draw_rect(scene, scene->cursor.under_tex, scene->cursor.under_tex_width,
++                      scene->cursor.under_tex_height,
++                      &(struct box){0, 0, under->width, under->height}, under);
++            glUseProgram(0);
++            damage_add(scene, under);
++        }
++        damage_swap(scene);
++    }
++
++    scene->cursor.drawn = false;
++    scene->cursor.was_drawn = false;
++    scene->cursor.handed_off = true;
++    scene->cursor.window_start_ns = 0;
++    return 0;
++}
++
++// Picks who draws the cursor once per refresh, from the game frames during it. A cursor drawn into
++// game frames is up to a frame gap old, while the host's moves with the mouse but costs a composite.
++// So waywall draws it while the game sends at least frames_per_refresh frames per refresh (2 keeps
++// it under half a refresh old), and the host below that. on_cursor_stall covers a game that stops
++// sending frames, which never reaches this.
++static void
++cursor_choose(struct scene *scene, bool wanted) {
++    if (!wanted) {
++        scene->cursor.handed_off = false;
++        scene->cursor.window_start_ns = 0;
++        return;
++    }
++
++    uint64_t now = now_ns();
++    if (!scene->cursor.window_start_ns) {
++        scene->cursor.window_start_ns = now;
++        scene->cursor.window_frames = 0;
++        return;
++    }
++
++    scene->cursor.window_frames++;
++    uint64_t period = refresh_period_ns(scene);
++    uint64_t elapsed = now - scene->cursor.window_start_ns;
++    if (elapsed < period) {
++        return;
++    }
++
++    scene->cursor.handed_off =
++        scene->cursor.window_frames * period < scene->cursor.frames_per_refresh * elapsed;
++
++    scene->cursor.window_start_ns = now;
++    scene->cursor.window_frames = 0;
++}
++
+ static void
+ draw_cursor(struct scene *scene) {
+     // The OpenGL context must be current.
+ 
+-    if (!cursor_wanted(scene)) {
++    if (!cursor_wanted(scene) || scene->cursor.handed_off) {
+         return;
+     }
+ 
+@@ -836,6 +979,7 @@ draw_cursor(struct scene *scene) {
+         .width = scene->cursor.width,
+         .height = scene->cursor.height,
+     };
++    cursor_save_under(scene, &dst);
+ 
+     // Xcursor pixels are premultiplied.
+     glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+@@ -1040,6 +1184,7 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
+     scene->gl = gl;
+     scene->ui = ui;
+     scene->cursor.enabled = cfg->experimental.draw_cursor;
++    scene->cursor.frames_per_refresh = cfg->experimental.cursor_frames_per_refresh;
+ 
+     // Initialize OpenGL resources.
+     server_gl_with(scene->gl, false) {
+@@ -1109,6 +1254,10 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
+     scene->on_gl_frame.notify = on_gl_frame;
+     wl_signal_add(&gl->events.frame, &scene->on_gl_frame);
+ 
++    scene->cursor.stall_timer = wl_event_loop_add_timer(
++        wl_display_get_event_loop(ui->server->display), on_cursor_stall, scene);
++    check_alloc(scene->cursor.stall_timer);
++
+     wl_list_init(&scene->objects.sorted);
+     wl_list_init(&scene->objects.unsorted_images);
+     wl_list_init(&scene->objects.unsorted_mirrors);
+@@ -1143,7 +1292,9 @@ scene_destroy(struct scene *scene) {
+                                       scene->buffers.rect});
+         glDeleteTextures(1, &scene->buffers.font_tex);
+         glDeleteTextures(1, &scene->cursor.tex);
++        glDeleteTextures(1, &scene->cursor.under_tex);
+     }
++    wl_event_source_remove(scene->cursor.stall_timer);
+     free(scene->shaders.data);
+ 
+     wl_list_remove(&scene->on_gl_frame.link);
+diff --git a/waywall/wrap.c b/waywall/wrap.c
+index 7d10b0d..364ea14 100644
+--- a/waywall/wrap.c
++++ b/waywall/wrap.c
+@@ -663,6 +663,7 @@ wrap_set_config(struct wrap *wrap, struct config *cfg) {
+ 
+     wrap->cfg = cfg;
+     wrap->scene->cursor.enabled = cfg->experimental.draw_cursor;
++    wrap->scene->cursor.frames_per_refresh = cfg->experimental.cursor_frames_per_refresh;
+     if (wrap->cfg->theme.ninb.anchor == ANCHOR_NONE) {
+         // If anchoring has been disabled, ensure there is no anchored view.
+         if (wrap->floating.anchored) {

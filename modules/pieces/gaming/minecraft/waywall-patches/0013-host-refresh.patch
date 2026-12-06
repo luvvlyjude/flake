@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sat, 5 Dec 2026 21:18:01 -0800
+Subject: [PATCH 13/16] backend: track the refresh rate of the host's monitors
+
+Binds the host's wl_outputs and records which ones waywall's window is on, so server_backend_get_refresh can report the fastest of them (60 Hz until known). Core protocol only, so it works on any compositor.
+---
+ include/server/backend.h | 16 +++++++++
+ waywall/server/backend.c | 74 +++++++++++++++++++++++++++++++++++++++-
+ waywall/server/ui.c      |  8 +++--
+ 3 files changed, 95 insertions(+), 3 deletions(-)
+
+diff --git a/include/server/backend.h b/include/server/backend.h
+index 212a580..a099331 100644
+--- a/include/server/backend.h
++++ b/include/server/backend.h
+@@ -4,6 +4,18 @@
+ #include <wayland-server-core.h>
+ #include <wayland-util.h>
+ 
++struct wl_output;
++
++// A host monitor, tracked for its refresh rate.
++struct server_backend_output {
++    struct wl_list link; // server_backend.outputs
++    struct wl_output *remote;
++    uint32_t name;
++
++    int32_t refresh; // mHz of the current mode, 0 if unknown
++    bool entered;    // waywall's window is on it
++};
++
+ struct server_backend {
+     struct wl_display *display;
+     struct wl_registry *registry;
+@@ -19,6 +31,7 @@ struct server_backend {
+         struct wl_pointer *pointer;
+     } seat;
+     struct wl_array shm_formats; // data: uint32_t
++    struct wl_list outputs;      // server_backend_output.link
+ 
+     // mandatory globals
+     struct wl_compositor *compositor;
+@@ -49,3 +62,6 @@ struct server_backend {
+ 
+ struct server_backend *server_backend_create();
+ void server_backend_destroy(struct server_backend *backend);
++
++int32_t server_backend_get_refresh(struct server_backend *backend);
++void server_backend_output_enter(struct wl_output *output, bool entered);
+diff --git a/waywall/server/backend.c b/waywall/server/backend.c
+index 130048c..79f9a2e 100644
+--- a/waywall/server/backend.c
++++ b/waywall/server/backend.c
+@@ -31,6 +31,7 @@ static constexpr size_t MAX_BUFFER_SIZE = (1 << 20);
+ 
+ static constexpr int USE_ALPHA_MODIFIER_VERSION = 1;
+ static constexpr int USE_COMPOSITOR_VERSION = 5;
++static constexpr int USE_OUTPUT_VERSION = 1;
+ static constexpr int USE_CURSOR_SHAPE_VERSION = 1;
+ static constexpr int USE_DATA_DEVICE_MANAGER_VERSION = 2;
+ static constexpr int USE_LINUX_DMABUF_VERSION = 4;
+@@ -116,6 +117,34 @@ static const struct xdg_wm_base_listener xdg_wm_base_listener = {
+     .ping = on_xdg_wm_base_ping,
+ };
+ 
++static void
++on_output_geometry(void *data, struct wl_output *wl, int32_t x, int32_t y, int32_t physical_width,
++                   int32_t physical_height, int32_t subpixel, const char *make, const char *model,
++                   int32_t transform) {
++    // Unused.
++}
++
++static void
++on_output_mode(void *data, struct wl_output *wl, uint32_t flags, int32_t width, int32_t height,
++               int32_t refresh) {
++    struct server_backend_output *output = data;
++    if (flags & WL_OUTPUT_MODE_CURRENT) {
++        output->refresh = refresh;
++    }
++}
++
++static const struct wl_output_listener output_listener = {
++    .geometry = on_output_geometry,
++    .mode = on_output_mode,
++};
++
++static void
++output_destroy(struct server_backend_output *output) {
++    wl_output_destroy(output->remote);
++    wl_list_remove(&output->link);
++    free(output);
++}
++
+ static void
+ on_registry_global(void *data, struct wl_registry *wl, uint32_t name, const char *iface,
+                    uint32_t version) {
+@@ -142,6 +171,14 @@ on_registry_global(void *data, struct wl_registry *wl, uint32_t name, const char
+         backend->compositor = wl_registry_bind(wl, name, &wl_compositor_interface,
+                                                version >= 6 ? 6 : USE_COMPOSITOR_VERSION);
+         check_alloc(backend->compositor);
++    } else if (strcmp(iface, wl_output_interface.name) == 0) {
++        struct server_backend_output *output = zalloc(1, sizeof(*output));
++        output->name = name;
++        output->remote = wl_registry_bind(wl, name, &wl_output_interface, USE_OUTPUT_VERSION);
++        check_alloc(output->remote);
++
++        wl_output_add_listener(output->remote, &output_listener, output);
++        wl_list_insert(&backend->outputs, &output->link);
+     } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0) {
+         if (version < USE_CURSOR_SHAPE_VERSION) {
+             ww_log(LOG_WARN, "host compositor provides outdated wp_cursor_shape_manager (%d < %d)",
+@@ -308,7 +345,15 @@ on_registry_global(void *data, struct wl_registry *wl, uint32_t name, const char
+ 
+ static void
+ on_registry_global_remove(void *data, struct wl_registry *wl, uint32_t name) {
+-    // TODO: ???
++    struct server_backend *backend = data;
++
++    struct server_backend_output *output, *tmp;
++    wl_list_for_each_safe (output, tmp, &backend->outputs, link) {
++        if (output->name == name) {
++            output_destroy(output);
++            return;
++        }
++    }
+ }
+ 
+ static const struct wl_registry_listener registry_listener = {
+@@ -322,6 +367,7 @@ server_backend_create() {
+ 
+     wl_list_init(&backend->seat.names);
+     wl_array_init(&backend->shm_formats);
++    wl_list_init(&backend->outputs);
+ 
+     wl_signal_init(&backend->events.seat_data_device);
+     wl_signal_init(&backend->events.seat_keyboard);
+@@ -410,6 +456,11 @@ server_backend_destroy(struct server_backend *backend) {
+ 
+     wl_array_release(&backend->shm_formats);
+ 
++    struct server_backend_output *output, *output_tmp;
++    wl_list_for_each_safe (output, output_tmp, &backend->outputs, link) {
++        output_destroy(output);
++    }
++
+     if (backend->seat.remote) {
+         if (backend->seat.data_device) {
+             wl_data_device_release(backend->seat.data_device);
+@@ -457,3 +508,24 @@ server_backend_destroy(struct server_backend *backend) {
+ 
+     free(backend);
+ }
++
++int32_t
++server_backend_get_refresh(struct server_backend *backend) {
++    // The fastest monitor waywall's window is on, or 60 Hz until the host says.
++    int32_t refresh = 0;
++    struct server_backend_output *output;
++    wl_list_for_each (output, &backend->outputs, link) {
++        if (output->entered && output->refresh > refresh) {
++            refresh = output->refresh;
++        }
++    }
++    return refresh > 0 ? refresh : 60000;
++}
++
++void
++server_backend_output_enter(struct wl_output *output, bool entered) {
++    struct server_backend_output *data = wl_output_get_user_data(output);
++    if (data) {
++        data->entered = entered;
++    }
++}
+diff --git a/waywall/server/ui.c b/waywall/server/ui.c
+index a269b98..be61d7f 100644
+--- a/waywall/server/ui.c
++++ b/waywall/server/ui.c
+@@ -343,10 +343,14 @@ on_view_surface_commit(struct wl_listener *listener, void *data) {
+ }
+ 
+ static void
+-on_root_enter(void *data, struct wl_surface *surface, struct wl_output *output) {}
++on_root_enter(void *data, struct wl_surface *surface, struct wl_output *output) {
++    server_backend_output_enter(output, true);
++}
+ 
+ static void
+-on_root_leave(void *data, struct wl_surface *surface, struct wl_output *output) {}
++on_root_leave(void *data, struct wl_surface *surface, struct wl_output *output) {
++    server_backend_output_enter(output, false);
++}
+ 
+ static void
+ on_root_preferred_buffer_scale(void *data, struct wl_surface *surface, int32_t factor) {

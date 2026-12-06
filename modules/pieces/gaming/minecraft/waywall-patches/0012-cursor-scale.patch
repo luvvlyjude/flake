@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Sat, 5 Dec 2026 03:10:08 -0800
-Subject: [PATCH 11/11] cursor: load the Xcursor theme at the host's buffer
+Subject: [PATCH 12/16] cursor: load the Xcursor theme at the host's buffer
  scale
 
 With cursor_theme or cursor_size set, waywall loaded the image at the configured size and attached it unscaled, so on a scaled output the host showed it blurry or the wrong size. Bind wl_compositor v6 when available, follow the root surface's preferred_buffer_scale, load the theme at size * scale and set that buffer scale on the cursor surface.
@@ -151,7 +151,7 @@ index f215ab1..4115edd 100644
          show_cursor(cursor);
      }
 diff --git a/waywall/server/ui.c b/waywall/server/ui.c
-index fa45a48..9c243b4 100644
+index b8f6459..a269b98 100644
 --- a/waywall/server/ui.c
 +++ b/waywall/server/ui.c
 @@ -3,6 +3,7 @@
@@ -162,7 +162,7 @@ index fa45a48..9c243b4 100644
  #include "server/server.h"
  #include "server/surface.h"
  #include "single-pixel-buffer-v1-client-protocol.h"
-@@ -342,6 +343,32 @@ on_view_surface_commit(struct wl_listener *listener, void *data) {
+@@ -341,6 +342,32 @@ on_view_surface_commit(struct wl_listener *listener, void *data) {
      }
  }
  
@@ -195,7 +195,7 @@ index fa45a48..9c243b4 100644
  struct server_ui *
  server_ui_create(struct server *server, struct config *cfg) {
      struct server_ui *ui = zalloc(1, sizeof(*ui));
-@@ -353,6 +380,7 @@ server_ui_create(struct server *server, struct config *cfg) {
+@@ -352,6 +379,7 @@ server_ui_create(struct server *server, struct config *cfg) {
  
      ui->root.surface = wl_compositor_create_surface(server->backend->compositor);
      check_alloc(ui->root.surface);

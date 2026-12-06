@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sat, 5 Dec 2026 21:17:00 -0800
+Subject: [PATCH 15/16] cursor: draw it where and when the host would
+
+On unlock, the host warps the pointer to the hint, but its motion event comes later; assume the warp until then. When drawing, place the cursor with the host rounding and the hotspot sent to it, so handing the cursor between waywall and the host does not move it. Leave the cursor to the host when the frame is at a lower scale than the host, which would blur it.
+---
+ waywall/scene.c                         | 23 ++++++++++++++++++++---
+ waywall/server/wp_pointer_constraints.c |  7 +++++++
+ 2 files changed, 27 insertions(+), 3 deletions(-)
+
+diff --git a/waywall/scene.c b/waywall/scene.c
+index 14f8c82..6dd0a2d 100644
+--- a/waywall/scene.c
++++ b/waywall/scene.c
+@@ -13,6 +13,7 @@
+ #include "util/png.h"
+ #include "util/prelude.h"
+ #include <GLES2/gl2.h>
++#include <math.h>
+ #include <spng.h>
+ #include <time.h>
+ #include <wayland-client-protocol.h>
+@@ -793,7 +794,11 @@ cursor_wanted(struct scene *scene) {
+     // With draw_cursor, waywall draws its cursor while drawing in place, whenever the game unlocks
+     // the pointer (see server/cursor.c). Otherwise the host draws it.
+     struct server *server = scene->ui->server;
+-    return scene->cursor.enabled && server->cursor->show && server->seat->pointer.active;
++
++    // Only as sharp as the host's: a frame the host scales up (like a window at buffer scale 1 on a
++    // 2x monitor) would blur it.
++    bool sharp = scene->ui->render_width >= scene->ui->width * server->cursor->scale;
++    return scene->cursor.enabled && server->cursor->show && server->seat->pointer.active && sharp;
+ }
+ 
+ static bool
+@@ -973,9 +978,21 @@ draw_cursor(struct scene *scene) {
+         return;
+     }
+ 
++    // Placed like Jay places a cursor surface, so handing the cursor over doesn't move it: floored
++    // at scale 1, else the scaled top-left corner rounded, with the hotspot sent to the host (see
++    // server/cursor.c). The host scales the frame by host scale / render scale.
++    int host_scale = server->cursor->scale > 0 ? server->cursor->scale : 1;
++    int render_scale = (int)lroundf(scale_x);
++    render_scale = render_scale > 0 ? render_scale : 1;
++    int32_t hot_x = scene->cursor.hotspot_x / render_scale;
++    int32_t hot_y = scene->cursor.hotspot_y / render_scale;
++    double host_x = host_scale == 1 ? floor(server->seat->pointer.x) - hot_x
++                                    : round((server->seat->pointer.x - hot_x) * host_scale);
++    double host_y = host_scale == 1 ? floor(server->seat->pointer.y) - hot_y
++                                    : round((server->seat->pointer.y - hot_y) * host_scale);
+     struct box dst = {
+-        .x = (int32_t)(server->seat->pointer.x * scale_x) - scene->cursor.hotspot_x,
+-        .y = (int32_t)(server->seat->pointer.y * scale_y) - scene->cursor.hotspot_y,
++        .x = (int32_t)lround(host_x * scale_x / host_scale),
++        .y = (int32_t)lround(host_y * scale_y / host_scale),
+         .width = scene->cursor.width,
+         .height = scene->cursor.height,
+     };
+diff --git a/waywall/server/wp_pointer_constraints.c b/waywall/server/wp_pointer_constraints.c
+index 43c61b8..2880ba9 100644
+--- a/waywall/server/wp_pointer_constraints.c
++++ b/waywall/server/wp_pointer_constraints.c
+@@ -5,6 +5,7 @@
+ #include "server/backend.h"
+ #include "server/server.h"
+ #include "server/ui.h"
++#include "server/wl_seat.h"
+ #include "server/surface.h"
+ #include "util/alloc.h"
+ #include "util/prelude.h"
+@@ -81,6 +82,12 @@ unlock_pointer(struct server_pointer_constraints *pointer_constraints, struct wl
+         zwp_locked_pointer_v1_destroy(pointer_constraints->locked_pointer);
+         pointer_constraints->locked_pointer = nullptr;
+         wl_surface_commit(pointer_constraints->server->ui->root.surface);
++
++        // The host warps the pointer to the hint, but its motion event arrives later. Until then
++        // the last position is from before the lock, so a cursor drawn by waywall would jump.
++        struct server_seat *seat = pointer_constraints->server->seat;
++        seat->pointer.x = pointer_constraints->hint.x;
++        seat->pointer.y = pointer_constraints->hint.y;
+     }
+ 
+     bool should_confine =

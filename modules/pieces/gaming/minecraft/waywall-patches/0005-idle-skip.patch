@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sat, 5 Dec 2026 18:54:07 -0800
+Subject: [PATCH 05/16] scene: skip the GL context entirely while idle
+
+With nothing to draw, every game frame still made the GL context current and released it again just to find that out, two eglMakeCurrent calls (~30 us on NVIDIA). Check first.
+---
+ waywall/scene.c | 38 +++++++++++++++++++-------------------
+ 1 file changed, 19 insertions(+), 19 deletions(-)
+
+diff --git a/waywall/scene.c b/waywall/scene.c
+index 95966d9..66df2f9 100644
+--- a/waywall/scene.c
++++ b/waywall/scene.c
+@@ -95,6 +95,7 @@ static void object_sort(struct scene *scene, struct scene_object *object);
+ static void draw_debug_text(struct scene *scene);
+ static void draw_frame(struct scene *scene);
+ static void draw_vertex_list(struct scene_shader *shader, size_t num_vertices);
++static inline bool should_draw_frame(struct scene *scene);
+ static void rect_build(struct vtx_shader out[static 6], const struct box *src,
+                        const struct box *dst, const float src_rgba[static 4],
+                        const float dst_rgba[static 4]);
+@@ -301,9 +302,27 @@ static void
+ on_gl_frame(struct wl_listener *listener, void *data) {
+     struct scene *scene = wl_container_of(listener, scene, on_gl_frame);
+ 
++    // TODO: Scene rendering could potentially be synchronized with the game subsurface (or
++    // waywall could implement basic compositing) to avoid the need for this. Committing the
++    // scene subsurface and game subsurface at separate times tends to break VRR, so not
++    // committing new blank frames to the scene subsurface when there is nothing to draw is an
++    // easy workaround to get VRR to work most of the time.
++    //
++    // HACK: It should only be necessary to draw and commit one blank frame before pausing the
++    // drawing of new frames. However, in some unknown circumstances, Hyprland seems to never
++    // render the last blank frame that gets committed, leaving the last drawn frame of the
++    // scene visible. Rendering two blank frames appears to solve the issue.
++    //
++    // Checked before entering the GL context, which costs two eglMakeCurrent calls.
++    bool content = should_draw_frame(scene);
++    if (!content && scene->skipped_frames >= 2) {
++        return;
++    }
++
+     if (!server_gl_should_draw(scene->gl)) {
+         return;
+     }
++    scene->skipped_frames = content ? 0 : scene->skipped_frames + 1;
+ 
+     server_gl_with(scene->gl, true) {
+         draw_frame(scene);
+@@ -502,25 +521,6 @@ draw_frame(struct scene *scene) {
+ 
+     glViewport(0, 0, scene->ui->render_width, scene->ui->render_height);
+ 
+-    if (!should_draw_frame(scene)) {
+-        // TODO: Scene rendering could potentially be synchronized with the game subsurface (or
+-        // waywall could implement basic compositing) to avoid the need for this. Committing the
+-        // scene subsurface and game subsurface at separate times tends to break VRR, so not
+-        // committing new blank frames to the scene subsurface when there is nothing to draw is an
+-        // easy workaround to get VRR to work most of the time.
+-        //
+-        // HACK: It should only be necessary to draw and commit one blank frame before pausing the
+-        // drawing of new frames. However, in some unknown circumstances, Hyprland seems to never
+-        // render the last blank frame that gets committed, leaving the last drawn frame of the
+-        // scene visible. Rendering two blank frames appears to solve the issue.
+-        scene->skipped_frames++;
+-        if (scene->skipped_frames > 2) {
+-            return;
+-        }
+-    } else {
+-        scene->skipped_frames = 0;
+-    }
+-
+     draw_stencil(scene);
+     glStencilFunc(GL_NOTEQUAL, 1, 0xFF);
+     glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);

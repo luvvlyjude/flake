@@ -44,22 +44,28 @@
             fabricLoader.enable = true;
             waywall = {
               enable = true;
-              # Direct scanout with tearing, and no mirror flicker on NVIDIA; each patch needs the ones above it
+              # Direct scanout with tearing, and no mirror flicker on NVIDIA; in order, each needs the
+              # ones before it. 0016 is test-only (stats for `waywall-stats`).
               package = pkgs.waywall.overrideAttrs (old: {
                 patches = (old.patches or [ ]) ++ [
-                  ./waywall-patches/0001-gl-glFinish-before-swapping-to-stop-mirror-flicker.patch
-                  ./waywall-patches/0002-surface-forward-opaque-region-to-the-host-compositor.patch
-                  ./waywall-patches/0003-scene-unmap-the-overlay-surface-while-idle.patch
-                  ./waywall-patches/0004-gl-sync-mirror-reads-with-the-game-s-buffers.patch
-                  ./waywall-patches/0005-gl-hand-the-host-a-fence-instead-of-glFinish.patch
-                  ./waywall-patches/0006-scene-draw-into-the-game-buffer-when-it-fills-the-wi.patch
-                  ./waywall-patches/0007-scene-composite-the-whole-frame-when-the-game-is-sma.patch
-                  ./waywall-patches/0008-scene-draw-floating-views-itself.patch
-                  ./waywall-patches/0009-scene-draw-the-cursor-itself.patch
-                  ./waywall-patches/0010-perf-skip-idle-GL-work-and-unneeded-fence-exports.patch
-                  ./waywall-patches/0011-cursor-load-the-Xcursor-theme-at-the-host-s-buffer-s.patch
+                  ./waywall-patches/0001-opaque-region.patch
+                  ./waywall-patches/0002-mirror-explicit-sync.patch
+                  ./waywall-patches/0003-dmabuf-cache.patch
+                  ./waywall-patches/0004-mirror-throttle.patch
+                  ./waywall-patches/0005-idle-skip.patch
+                  ./waywall-patches/0006-overlay-damage.patch
+                  ./waywall-patches/0007-release-gating.patch
+                  ./waywall-patches/0008-unmap-overlay.patch
+                  ./waywall-patches/0009-inplace-draw.patch
+                  ./waywall-patches/0010-inplace-floating.patch
+                  ./waywall-patches/0011-inplace-cursor.patch
+                  ./waywall-patches/0012-cursor-scale.patch
+                  ./waywall-patches/0013-host-refresh.patch
+                  ./waywall-patches/0014-cursor-handoff.patch
+                  ./waywall-patches/0015-cursor-position.patch
+                  ./waywall-patches/0016-stats.patch
                 ];
-                # 0009 loads the cursor image with libXcursor
+                # 0011 loads the cursor image with libXcursor
                 buildInputs = old.buildInputs ++ [
                   pkgs.libx11
                   pkgs.libxcursor

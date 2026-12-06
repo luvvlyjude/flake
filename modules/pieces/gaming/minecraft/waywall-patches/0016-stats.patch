@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sat, 5 Dec 2026 19:17:57 -0800
+Subject: [PATCH 16/16] gl: log per-frame stats (test only)
+
+Logs once a second the game's buffer size (which tells modes apart), how many game commits, mirror reads, frames drawn into the game buffer, waywall swaps, buffer imports and eglMakeCurrent calls happened, and the average time per commit spent in each. For A/B tests; not for upstream.
+---
+ waywall/server/gl.c | 79 ++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 74 insertions(+), 5 deletions(-)
+
+diff --git a/waywall/server/gl.c b/waywall/server/gl.c
+index db19a66..dcbf162 100644
+--- a/waywall/server/gl.c
++++ b/waywall/server/gl.c
+@@ -19,6 +19,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <sys/mman.h>
++#include <time.h>
+ #include <unistd.h>
+ #include <wayland-client-protocol.h>
+ #include <wayland-client-core.h>
+@@ -214,6 +215,68 @@ static void gl_buffer_destroy(struct gl_buffer *gl_buffer);
+ static struct gl_buffer *gl_buffer_import(struct server_gl *gl, struct server_buffer *buffer,
+                                           struct wl_list *cache);
+ 
++// shortcut: test-only timing of waywall's work per game frame, logged once a second. Drop before
++// upstreaming.
++static struct {
++    uint64_t window_start;
++    uint32_t commits, reads, inplace, swaps, imports, make_currents;
++    uint64_t commit_ns, swap_ns, import_ns, make_current_ns;
++} stats;
++
++static uint64_t
++now_ns() {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec;
++}
++
++#define STATS_TIME(field, stmt)                                                                    \
++    do {                                                                                           \
++        uint64_t _stats_start = now_ns();                                                          \
++        stmt;                                                                                      \
++        stats.field += now_ns() - _stats_start;                                                    \
++    } while (0)
++
++static bool
++stats_make_current(EGLDisplay display, EGLSurface surface, EGLContext ctx) {
++    bool ok;
++    STATS_TIME(make_current_ns, ok = eglMakeCurrent(display, surface, surface, ctx));
++    stats.make_currents++;
++    return ok;
++}
++
++static void
++stats_commit_done(struct server_gl *gl, uint64_t start) {
++    uint64_t now = now_ns();
++    stats.commit_ns += now - start;
++    stats.commits++;
++    stats.reads += gl->capture.read;
++
++    if (stats.window_start == 0) {
++        stats.window_start = now;
++    }
++    if (now - stats.window_start < 1000000000) {
++        return;
++    }
++
++    // The game's size tells the modes apart (fullscreen, thin, wide, ...).
++    int32_t width = 0, height = 0;
++    if (gl->capture.surface && gl->capture.surface->current.buffer) {
++        server_buffer_get_size(gl->capture.surface->current.buffer, &width, &height);
++    }
++
++    double n = stats.commits * 1000.0;
++    ww_log(LOG_INFO,
++           "stats: game %dx%d, %u commits, %u reads, %u inplace, %u swaps, %u imports, %u "
++           "make-currents | per commit (us): %.1f total, %.1f swap, %.1f make-current, %.1f "
++           "import",
++           width, height, stats.commits, stats.reads, stats.inplace, stats.swaps, stats.imports,
++           stats.make_currents, stats.commit_ns / n, stats.swap_ns / n, stats.make_current_ns / n,
++           stats.import_ns / n);
++
++    stats = (typeof(stats)){.window_start = now};
++}
++
+ static struct gl_buffer *
+ capture_import(struct server_gl *gl, struct server_buffer *buffer) {
+     // Check if the committed wl_buffer has already been imported.
+@@ -225,7 +288,8 @@ capture_import(struct server_gl *gl, struct server_buffer *buffer) {
+     }
+ 
+     // If the given wl_buffer has not yet been imported, try to import it.
+-    gl_buffer = gl_buffer_import(gl, buffer, &gl->capture.buffers);
++    STATS_TIME(import_ns, gl_buffer = gl_buffer_import(gl, buffer, &gl->capture.buffers));
++    stats.imports++;
+     if (!gl_buffer) {
+         return nullptr;
+     }
+@@ -285,6 +349,7 @@ gl_fence(struct server_gl *gl) {
+ static void
+ on_surface_commit(struct wl_listener *listener, void *data) {
+     struct server_gl *gl = wl_container_of(listener, gl, on_surface_commit);
++    uint64_t start = now_ns();
+ 
+     // Without mirrors there is nothing to read, so stop keeping a buffer from the game.
+     if (!gl->capture.read) {
+@@ -295,6 +360,8 @@ on_surface_commit(struct wl_listener *listener, void *data) {
+     gl->capture.picked = false;
+     gl->capture.read = false;
+     wl_signal_emit_mutable(&gl->events.frame, nullptr);
++
++    stats_commit_done(gl, start);
+ }
+ 
+ static void
+@@ -435,7 +502,7 @@ gl_make_current(struct server_gl *gl) {
+     if (eglGetCurrentContext() == gl->egl.ctx) {
+         return true;
+     }
+-    return eglMakeCurrent(gl->egl.display, EGL_NO_SURFACE, EGL_NO_SURFACE, gl->egl.ctx);
++    return stats_make_current(gl->egl.display, EGL_NO_SURFACE, gl->egl.ctx);
+ }
+ 
+ static void
+@@ -824,7 +891,7 @@ void
+ server_gl_enter(struct server_gl *gl, bool surface) {
+     EGLSurface egl_surface = surface ? gl->surface.egl : EGL_NO_SURFACE;
+ 
+-    if (!eglMakeCurrent(gl->egl.display, egl_surface, egl_surface, gl->egl.ctx)) {
++    if (!stats_make_current(gl->egl.display, egl_surface, gl->egl.ctx)) {
+         ww_panic("failed to make EGL context current (surface: %s): %s", surface ? "yes" : "no",
+                  egl_strerror());
+     }
+@@ -832,7 +899,7 @@ server_gl_enter(struct server_gl *gl, bool surface) {
+ 
+ void
+ server_gl_exit(struct server_gl *gl) {
+-    if (!eglMakeCurrent(gl->egl.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) {
++    if (!stats_make_current(gl->egl.display, EGL_NO_SURFACE, EGL_NO_CONTEXT)) {
+         ww_panic("failed to exit EGL context: %s", egl_strerror());
+     }
+ }
+@@ -1068,6 +1135,7 @@ server_gl_inplace_end(struct server_gl *gl) {
+ 
+     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+     gl->inplace.active = false;
++    stats.inplace++;
+ 
+     // The host waits for waywall's draws, which waited for the game's.
+     int fence = gl_fence(gl);
+@@ -1360,7 +1428,8 @@ server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size_t co
+     }
+ 
+     eglSwapInterval(gl->egl.display, 0);
+-    swap_with_damage(gl, damage, count);
++    STATS_TIME(swap_ns, swap_with_damage(gl, damage, count));
++    stats.swaps++;
+     gl->surface.mapped = true;
+ }
+ 

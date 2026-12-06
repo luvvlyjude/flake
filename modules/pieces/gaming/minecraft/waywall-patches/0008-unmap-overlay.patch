@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sat, 5 Dec 2026 19:17:29 -0800
+Subject: [PATCH 08/16] scene: unmap the overlay surface while idle
+
+An attached but fully transparent overlay still sits above the game, so the host compositor has to blend it. Detaching its buffer after the blank frames lets the game be scanned out directly. The pending frame callback is dropped too, since the host may hold it until the surface is visible again.
+---
+ include/server/gl.h |  2 ++
+ waywall/scene.c     |  5 +++++
+ waywall/server/gl.c | 15 +++++++++++++++
+ 3 files changed, 22 insertions(+)
+
+diff --git a/include/server/gl.h b/include/server/gl.h
+index 679b113..c8bd227 100644
+--- a/include/server/gl.h
++++ b/include/server/gl.h
+@@ -87,6 +87,8 @@ void server_gl_get_capture_size(struct server_gl *gl, int32_t *width, int32_t *h
+ void server_gl_set_capture(struct server_gl *gl, struct server_surface *surface);
+ bool server_gl_should_draw(struct server_gl *gl);
+ void server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size_t count);
++// Hides waywall's surface so the host can scan the game out directly. The next swap shows it.
++void server_gl_unmap(struct server_gl *gl);
+ 
+ void server_gl_shader_destroy(struct server_gl_shader *shader);
+ void server_gl_shader_use(struct server_gl_shader *shader);
+diff --git a/waywall/scene.c b/waywall/scene.c
+index 9c3cd7c..53c48c6 100644
+--- a/waywall/scene.c
++++ b/waywall/scene.c
+@@ -378,6 +378,11 @@ on_gl_frame(struct wl_listener *listener, void *data) {
+     // Checked before entering the GL context, which costs two eglMakeCurrent calls.
+     bool content = should_draw_frame(scene);
+     if (!content && scene->skipped_frames >= 2) {
++        // A blank surface still sits above the game, so the host would keep blending it.
++        if (scene->skipped_frames == 2) {
++            server_gl_unmap(scene->gl);
++            scene->skipped_frames++;
++        }
+         return;
+     }
+ 
+diff --git a/waywall/server/gl.c b/waywall/server/gl.c
+index 553c888..9302d75 100644
+--- a/waywall/server/gl.c
++++ b/waywall/server/gl.c
+@@ -868,6 +868,21 @@ server_gl_should_draw(struct server_gl *gl) {
+     return true;
+ }
+ 
++void
++server_gl_unmap(struct server_gl *gl) {
++    wl_surface_attach(gl->surface.remote, nullptr, 0, 0);
++    wl_surface_commit(gl->surface.remote);
++
++    // The host may keep the pending frame callback until the surface is visible again, which
++    // would hold back the next frame for MAX_SKIPPED_FRAMES.
++    if (gl->surface.frame_callback) {
++        wl_callback_destroy(gl->surface.frame_callback);
++        gl->surface.frame_callback = nullptr;
++    }
++    gl->surface.swaps_since_frame_cb = 0;
++    gl->surface.full_damage = true;
++}
++
+ // Swaps, telling the host only damage (in render coordinates) changed. No damage means all of it.
+ static void
+ swap_with_damage(struct server_gl *gl, const struct box *damage, size_t count) {

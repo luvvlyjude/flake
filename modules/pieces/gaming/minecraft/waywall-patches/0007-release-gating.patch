@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sat, 5 Dec 2026 19:17:12 -0800
+Subject: [PATCH 07/16] syncobj: only keep game buffers while mirrors read them
+
+Every game frame went through waywall's release path (an eventfd wakeup and several syncobj ioctls) even with no mirror on screen. Once nothing has read the surface for a while, pass the game's release point to the host untouched, as before explicit-sync reads.
+---
+ include/server/wp_linux_drm_syncobj.h |  1 +
+ waywall/server/wp_linux_drm_syncobj.c | 11 ++++++++++-
+ 2 files changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/include/server/wp_linux_drm_syncobj.h b/include/server/wp_linux_drm_syncobj.h
+index b912921..55e3d84 100644
+--- a/include/server/wp_linux_drm_syncobj.h
++++ b/include/server/wp_linux_drm_syncobj.h
+@@ -32,6 +32,7 @@ struct server_drm_syncobj_surface {
+ 
+     struct wl_list holds;         // syncobj_hold.link, newest first
+     struct syncobj_hold *reading; // the buffer waywall reads, kept from the game
++    uint32_t commits_unread;      // since waywall last read the surface
+ 
+     struct wl_listener on_surface_commit;
+     struct wl_listener on_surface_destroy;
+diff --git a/waywall/server/wp_linux_drm_syncobj.c b/waywall/server/wp_linux_drm_syncobj.c
+index 7bce463..5bb1f32 100644
+--- a/waywall/server/wp_linux_drm_syncobj.c
++++ b/waywall/server/wp_linux_drm_syncobj.c
+@@ -18,6 +18,10 @@
+ 
+ static constexpr int SRV_LINUX_DRM_SYNCOBJ_VERSION = 1;
+ 
++// Commits without a read before waywall stops keeping buffers. Twice the most frames the scene
++// skips while waiting for the host, so throttled mirrors never lose their buffer.
++static constexpr uint32_t MAX_COMMITS_UNREAD = 128;
++
+ // A timeline shared with the host for release points. Each has at most one point in use, because
+ // the host may release buffers out of order and a later point implies the earlier ones.
+ struct release_timeline {
+@@ -379,7 +383,11 @@ on_surface_commit(struct wl_listener *listener, void *data) {
+     }
+ 
+     if (syncobj_surface->pending.present & SYNCOBJ_SURFACE_STATE_RELEASE) {
+-        struct syncobj_hold *hold = hold_create(syncobj_surface);
++        // Without readers, hand the game's release point to the host untouched, as stock does.
++        // A reader that comes back finds no buffer for a frame or two and draws nothing meanwhile.
++        bool reader = syncobj_surface->commits_unread < MAX_COMMITS_UNREAD;
++        syncobj_surface->commits_unread += reader;
++        struct syncobj_hold *hold = reader ? hold_create(syncobj_surface) : nullptr;
+         if (hold) {
+             uint64_t point = hold->host_timeline->point;
+             wp_linux_drm_syncobj_surface_v1_set_release_point(
+@@ -681,6 +689,7 @@ server_drm_syncobj_read_begin(struct server_drm_syncobj_manager *manager,
+         return false;
+     }
+ 
++    syncobj_surface->commits_unread = 0;
+     reading_update(syncobj_surface);
+     *buffer = syncobj_surface->reading ? syncobj_surface->reading->buffer : nullptr;
+     return true;

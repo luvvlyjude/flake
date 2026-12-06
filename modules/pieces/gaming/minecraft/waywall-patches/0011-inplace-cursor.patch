@@ -1,21 +1,21 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
-Date: Fri, 4 Dec 2026 23:56:23 -0800
-Subject: [PATCH 09/11] scene: draw the cursor itself
+Date: Sat, 5 Dec 2026 20:07:19 -0800
+Subject: [PATCH 11/16] scene: draw the cursor into the game buffer
 
-When waywall can draw the frame itself (in place or composite), it also draws its cursor and hides the host's, so the host keeps scanning the frame out instead of compositing a software cursor on top. The pixels come from libXcursor, since libwayland-cursor does not expose them.
+With experimental.draw_cursor, waywall draws its cursor while drawing in place and hides the host's, so the host keeps scanning the frame out instead of compositing a software cursor on top. The pixels come from libXcursor, since libwayland-cursor does not expose them.
 ---
- include/config/config.h  |   1 +
- include/scene.h          |   9 ++++
- include/server/cursor.h  |  14 ++++++
- include/server/wl_seat.h |   1 +
- meson.build              |   2 +
- waywall/config/config.c  |   6 +++
- waywall/scene.c          | 106 ++++++++++++++++++++++++++++++++++++++-
- waywall/server/cursor.c  |  56 +++++++++++++++++++++
- waywall/server/wl_seat.c |   5 ++
- waywall/wrap.c           |   1 +
- 10 files changed, 200 insertions(+), 1 deletion(-)
+ include/config/config.h  |  1 +
+ include/scene.h          |  9 ++++
+ include/server/cursor.h  | 14 ++++++
+ include/server/wl_seat.h |  1 +
+ meson.build              |  2 +
+ waywall/config/config.c  |  6 +++
+ waywall/scene.c          | 96 ++++++++++++++++++++++++++++++++++++++--
+ waywall/server/cursor.c  | 56 +++++++++++++++++++++++
+ waywall/server/wl_seat.c |  5 +++
+ waywall/wrap.c           |  1 +
+ 10 files changed, 188 insertions(+), 3 deletions(-)
 
 diff --git a/include/config/config.h b/include/config/config.h
 index a065e88..f5f6a56 100644
@@ -30,25 +30,25 @@ index a065e88..f5f6a56 100644
  
      struct {
 diff --git a/include/scene.h b/include/scene.h
-index aaff439..0673f92 100644
+index 06884b6..a303b5c 100644
 --- a/include/scene.h
 +++ b/include/scene.h
-@@ -64,6 +64,15 @@ struct scene {
-         uint32_t views_generation; // server_ui.views_generation when last restacked
-     } stack;
+@@ -48,6 +48,15 @@ struct scene {
  
+     int skipped_frames;
+ 
++    // waywall's own cursor, drawn while drawing in place (experimental.draw_cursor).
 +    struct {
-+        unsigned int tex; // 0 if the last load failed
++        bool enabled, drawn;
++        uint32_t generation; // server_cursor.generation the texture was loaded for
++        int size;
++        unsigned int tex;
 +        int32_t width, height, hotspot_x, hotspot_y;
-+        uint32_t generation; // server_cursor.generation when loaded
-+        int size;            // requested xcursor size when loaded
-+        bool enabled;        // experimental.draw_cursor
-+        bool drawn;          // drawn into this frame
 +    } cursor;
 +
-     struct wl_listener on_gl_frame;
- };
- 
+     // How the host's floating window subsurfaces were last ordered, see restack.
+     struct {
+         bool inplace;
 diff --git a/include/server/cursor.h b/include/server/cursor.h
 index 79ee2ac..b4fa6d6 100644
 --- a/include/server/cursor.h
@@ -144,12 +144,11 @@ index 3996391..8a24ed7 100644
  }
  
 diff --git a/waywall/scene.c b/waywall/scene.c
-index e52b104..a9bc5ca 100644
+index 36c1e55..c6d78a0 100644
 --- a/waywall/scene.c
 +++ b/waywall/scene.c
-@@ -1,8 +1,11 @@
+@@ -1,7 +1,10 @@
  #include "scene.h"
- #include "server/buffer.h"
 +#include "server/cursor.h"
  #include "server/gl.h"
 +#include "server/server.h"
@@ -159,27 +158,47 @@ index e52b104..a9bc5ca 100644
  #include "util/alloc.h"
  #include "util/debug.h"
  #include "util/font.h"
-@@ -306,8 +309,12 @@ on_gl_frame(struct wl_listener *listener, void *data) {
-     struct scene *scene = wl_container_of(listener, scene, on_gl_frame);
+@@ -103,6 +106,7 @@ static void draw_debug_text(struct scene *scene);
+ static void draw_frame(struct scene *scene);
+ static bool draw_inplace(struct scene *scene);
+ static bool floating_views(struct scene *scene, bool *ready);
++static bool cursor_wanted(struct scene *scene);
+ static void restack(struct scene *scene, bool inplace);
+ static void draw_objects_above(struct scene *scene);
+ static void draw_vertex_list(struct scene_shader *shader, size_t num_vertices);
+@@ -387,16 +391,21 @@ on_gl_frame(struct wl_listener *listener, void *data) {
+     bool content = should_draw_frame(scene);
+     bool views_ready;
+     bool views = floating_views(scene, &views_ready);
++    bool cursor = cursor_wanted(scene);
  
-     server_gl_with(scene->gl, true) {
-+        scene->cursor.drawn = false;
-         draw_frame(scene);
-     }
+     // Drawn into the game buffer, which needs no blank frames afterwards. Never throttled, since
+     // every game frame has to carry the scene.
+-    if ((content || views) && views_ready && draw_inplace(scene)) {
+-        restack(scene, true);
++    scene->cursor.drawn = false;
++    bool inplace = (content || views || cursor) && views_ready && draw_inplace(scene);
 +
 +    // Hide the host's cursor only while waywall draws its own, so there is always exactly one.
 +    server_cursor_set_drawn(scene->ui->server->cursor, scene->cursor.drawn);
- }
++    restack(scene, inplace);
++    if (inplace) {
+         server_gl_unmap(scene->gl);
+         scene->skipped_frames = 2;
+         return;
+     }
+-    restack(scene, false);
  
- static void
-@@ -603,6 +610,99 @@ draw_views(struct scene *scene) {
+     if (!content && scene->skipped_frames >= 2) {
+         // A blank surface still sits above the game, so the host would keep blending it.
+@@ -760,6 +769,84 @@ draw_views(struct scene *scene) {
      glUseProgram(0);
  }
  
 +static bool
 +cursor_wanted(struct scene *scene) {
-+    // With draw_cursor, waywall shows its own cursor whenever the game unlocks the pointer; see
-+    // server/cursor.c. Otherwise the host compositor draws it.
++    // With draw_cursor, waywall draws its cursor while drawing in place, whenever the game unlocks
++    // the pointer (see server/cursor.c). Otherwise the host draws it.
 +    struct server *server = scene->ui->server;
 +    return scene->cursor.enabled && server->cursor->show && server->seat->pointer.active;
 +}
@@ -202,7 +221,6 @@ index e52b104..a9bc5ca 100644
 +    if (!server_cursor_load_pixels(cursor, size, &pixels)) {
 +        return false;
 +    }
-+
 +    scene->cursor.width = pixels.width;
 +    scene->cursor.height = pixels.height;
 +    scene->cursor.hotspot_x = pixels.hotspot_x;
@@ -230,12 +248,11 @@ index e52b104..a9bc5ca 100644
 +        return;
 +    }
 +
++    // Loaded at the render scale, so it is as big as the host's cursor but sharp.
++    struct server *server = scene->ui->server;
 +    float scale_x = (float)scene->ui->render_width / (float)scene->ui->width;
 +    float scale_y = (float)scene->ui->render_height / (float)scene->ui->height;
-+
-+    // Load at the render scale so it is as big as the host's upscaled cursor, but sharp.
-+    struct server *server = scene->ui->server;
-+    if (!cursor_load(scene, (int)(server->cursor->config->size * scale_x + 0.5f))) {
++    if (!cursor_load(scene, (int)((float)server->cursor->config->size * scale_x + 0.5f))) {
 +        return;
 +    }
 +
@@ -246,68 +263,38 @@ index e52b104..a9bc5ca 100644
 +        .height = scene->cursor.height,
 +    };
 +
-+    struct vtx_shader buf[6];
-+    rect_build(buf, &(struct box){0, 0, dst.width, dst.height}, &dst, (float[4]){},
-+               (float[4]){});
-+
-+    server_gl_shader_use(scene->shaders.data[0].shader);
-+    glUniform2f(scene->shaders.data[0].shader_u_dst_size, scene->ui->render_width,
-+                scene->ui->render_height);
-+    glUniform2f(scene->shaders.data[0].shader_u_src_size, dst.width, dst.height);
-+
-+    // Xcursor pixels are premultiplied. Leave the destination alpha alone.
++    // Xcursor pixels are premultiplied.
 +    glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
-+    gl_using_buffer(GL_ARRAY_BUFFER, scene->buffers.game_rect) {
-+        glBufferData(GL_ARRAY_BUFFER, sizeof(buf), buf, GL_STREAM_DRAW);
-+        gl_using_texture(GL_TEXTURE_2D, scene->cursor.tex) {
-+            draw_vertex_list(&scene->shaders.data[0], 6);
-+        }
-+    }
-+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
++    draw_rect(scene, scene->cursor.tex, dst.width, dst.height,
++              &(struct box){0, 0, dst.width, dst.height}, &dst);
++    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
 +    glUseProgram(0);
 +
 +    scene->cursor.drawn = true;
 +}
 +
  static void
- restack(struct scene *scene, enum scene_stack mode) {
-     // Order the host subsurfaces so it only sees what waywall did not draw itself.
-@@ -685,6 +785,7 @@ draw_inplace(struct scene *scene) {
-     // hidden and skipped.
-     draw_objects_above(scene);
-     draw_views(scene);
-+    draw_cursor(scene);
+ src_add(struct wl_array *srcs, const struct box *src) {
+     struct box *slot = wl_array_add(srcs, sizeof(*slot));
+@@ -804,6 +891,7 @@ draw_inplace(struct scene *scene) {
  
-     server_gl_inplace_end(scene->gl);
-     return true;
-@@ -755,7 +856,7 @@ draw_frame(struct scene *scene) {
- 
-     bool any_views;
-     bool views_ok = views_drawable(scene, &any_views);
--    bool content = should_draw_frame(scene) || any_views;
-+    bool content = should_draw_frame(scene) || any_views || cursor_wanted(scene);
- 
-     if (content && views_ok && draw_inplace(scene)) {
-         // Drawn straight into the game buffer, so the overlay can stay out of the way.
-@@ -830,6 +931,7 @@ draw_frame(struct scene *scene) {
-     draw_objects_above(scene);
-     if (composite) {
-         draw_views(scene);
-+        draw_cursor(scene);
+             draw_objects_above(scene);
+             draw_views(scene);
++            draw_cursor(scene);
+             server_gl_inplace_end(scene->gl);
+         }
      }
+@@ -951,6 +1039,7 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
  
-     server_gl_swap_buffers(scene->gl);
-@@ -1040,6 +1142,7 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
-         free(atlas);
-     }
- 
+     scene->gl = gl;
+     scene->ui = ui;
 +    scene->cursor.enabled = cfg->experimental.draw_cursor;
-     scene->on_gl_frame.notify = on_gl_frame;
-     wl_signal_add(&gl->events.frame, &scene->on_gl_frame);
  
-@@ -1072,6 +1175,7 @@ scene_destroy(struct scene *scene) {
+     // Initialize OpenGL resources.
+     server_gl_with(scene->gl, false) {
+@@ -1053,6 +1142,7 @@ scene_destroy(struct scene *scene) {
          glDeleteBuffers(3, (GLuint[]){scene->buffers.debug, scene->buffers.stencil_rect,
-                                       scene->buffers.game_rect});
+                                       scene->buffers.rect});
          glDeleteTextures(1, &scene->buffers.font_tex);
 +        glDeleteTextures(1, &scene->cursor.tex);
      }

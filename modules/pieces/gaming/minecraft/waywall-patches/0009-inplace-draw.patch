@@ -1,0 +1,787 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sat, 5 Dec 2026 20:01:47 -0800
+Subject: [PATCH 09/16] scene: draw into the game buffer when it fills the
+ window
+
+Any visible overlay stops the host from scanning the game out directly. When the buffer being committed is exactly the window size, draw the scene into it through an FBO and leave the overlay unmapped.
+
+- The GPU waits for the game's acquire fence (no CPU wait), and the host waits for a fence of waywall's draws, set as the commit's acquire point on a timeline waywall owns.
+- Mirror sources are copied to a scratch texture first, so a mirror drawn over another mirror's source still reads the game's pixels.
+- FBO row 0 is the top of the image, so every vertex shader is wrapped to flip y while drawing in place; user shaders work unchanged.
+- Only the buffer being committed is drawn into; the host has not seen it yet, while older buffers may be on screen.
+---
+ include/scene.h                       |   2 +
+ include/server/gl.h                   |  22 ++-
+ include/server/wp_linux_drm_syncobj.h |  15 ++
+ waywall/scene.c                       | 104 ++++++++++--
+ waywall/server/gl.c                   | 222 +++++++++++++++++++++++++-
+ waywall/server/wp_linux_drm_syncobj.c | 118 ++++++++++++--
+ 6 files changed, 451 insertions(+), 32 deletions(-)
+
+diff --git a/include/scene.h b/include/scene.h
+index a85dc29..e8b1845 100644
+--- a/include/scene.h
++++ b/include/scene.h
+@@ -53,6 +53,8 @@ struct scene {
+         int32_t width, height;             // render size of the last frame
+     } damage;
+ 
++    struct wl_array inplace_srcs; // struct box, mirror sources, reused by draw_inplace
++
+     struct wl_listener on_gl_frame;
+ };
+ 
+diff --git a/include/server/gl.h b/include/server/gl.h
+index c8bd227..a491726 100644
+--- a/include/server/gl.h
++++ b/include/server/gl.h
+@@ -48,6 +48,7 @@ struct server_gl {
+         uint32_t swaps_since_frame_cb;
+         uint32_t frames_skipped; // since the last drawn frame, see server_gl_should_draw
+         bool full_damage;        // a frame was drawn but not swapped
++        bool mapped;             // has a buffer attached, see server_gl_unmap
+     } surface;
+ 
+     struct {
+@@ -58,9 +59,16 @@ struct server_gl {
+         bool picked;        // current was chosen for this frame
+         bool read;          // current was read this frame
+         bool explicit_sync; // current is kept from the game until waywall's reads are done
+-        EGLSync read_sync;  // last fence for the reads, kept alive until replaced
++        EGLSync read_sync;  // last fence for waywall's draws, kept alive until replaced
+     } capture;
+ 
++    // Drawing straight into the game buffer, see server_gl_inplace_begin.
++    struct {
++        GLuint scratch; // copies of mirror sources
++        int32_t width, height;
++        bool active;
++    } inplace;
++
+     struct wl_listener on_surface_commit;
+     struct wl_listener on_surface_destroy;
+     struct wl_listener on_ui_resize;
+@@ -73,6 +81,10 @@ struct server_gl {
+ struct server_gl_shader {
+     GLuint vert, frag;
+     GLuint program;
++
++    struct server_gl *gl;
++    GLint u_flip; // -1 if the vertex shader could not be wrapped to flip y
++    bool flipped;
+ };
+ 
+ struct server_gl *server_gl_create(struct server *server);
+@@ -90,5 +102,13 @@ void server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size
+ // Hides waywall's surface so the host can scan the game out directly. The next swap shows it.
+ void server_gl_unmap(struct server_gl *gl);
+ 
++// From the game's commit: draw into the buffer being committed instead of waywall's surface, so
++// the host can keep scanning the game out. srcs are mirror sources to copy out first. begin
++// returns false if the buffer can't be drawn into; end hands the host a fence for the draws.
++bool server_gl_inplace_possible(struct server_gl *gl);
++bool server_gl_inplace_begin(struct server_gl *gl, const struct box *srcs, size_t num_srcs);
++void server_gl_inplace_end(struct server_gl *gl);
++
+ void server_gl_shader_destroy(struct server_gl_shader *shader);
+ void server_gl_shader_use(struct server_gl_shader *shader);
++bool server_gl_shader_can_flip(struct server_gl_shader *shader);
+diff --git a/include/server/wp_linux_drm_syncobj.h b/include/server/wp_linux_drm_syncobj.h
+index 55e3d84..99cba1d 100644
+--- a/include/server/wp_linux_drm_syncobj.h
++++ b/include/server/wp_linux_drm_syncobj.h
+@@ -7,6 +7,7 @@
+ 
+ struct server_buffer;
+ struct server_surface;
++struct release_timeline;
+ struct syncobj_hold;
+ 
+ struct server_drm_syncobj_manager {
+@@ -34,6 +35,10 @@ struct server_drm_syncobj_surface {
+     struct syncobj_hold *reading; // the buffer waywall reads, kept from the game
+     uint32_t commits_unread;      // since waywall last read the surface
+ 
++    // For frames waywall draws into: the host waits on waywall's fence instead of the game's.
++    struct release_timeline *acquire_timeline;
++    bool acquire_override; // send acquire_timeline's point in place of the pending one
++
+     struct wl_listener on_surface_commit;
+     struct wl_listener on_surface_destroy;
+ 
+@@ -79,3 +84,13 @@ void server_drm_syncobj_read_end(struct server_drm_syncobj_manager *manager,
+                                  struct server_surface *surface, int sync_file);
+ void server_drm_syncobj_read_stop(struct server_drm_syncobj_manager *manager,
+                                   struct server_surface *surface);
++
++/*
++ * Drawing into a buffer the client just committed, from a listener on the surface's commit signal.
++ * acquire_fence returns a sync_file for the client's acquire point of that commit, or -1.
++ * set_acquire_fence makes the host wait on sync_file (taken over) instead; false if it couldn't.
++ */
++int server_drm_syncobj_acquire_fence(struct server_drm_syncobj_manager *manager,
++                                     struct server_surface *surface);
++bool server_drm_syncobj_set_acquire_fence(struct server_drm_syncobj_manager *manager,
++                                          struct server_surface *surface, int sync_file);
+diff --git a/waywall/scene.c b/waywall/scene.c
+index 53c48c6..f7e5464 100644
+--- a/waywall/scene.c
++++ b/waywall/scene.c
+@@ -73,6 +73,7 @@ struct scene_mirror {
+     size_t shader_index;
+ 
+     GLuint vbo;
++    struct box src; // read from the game buffer
+ 
+     float src_rgba[4], dst_rgba[4];
+ };
+@@ -98,6 +99,8 @@ static void object_sort(struct scene *scene, struct scene_object *object);
+ 
+ static void draw_debug_text(struct scene *scene);
+ static void draw_frame(struct scene *scene);
++static bool draw_inplace(struct scene *scene);
++static void draw_objects_above(struct scene *scene);
+ static void draw_vertex_list(struct scene_shader *shader, size_t num_vertices);
+ static inline bool should_draw_frame(struct scene *scene);
+ static void rect_build(struct vtx_shader out[static 6], const struct box *src,
+@@ -164,6 +167,7 @@ mirror_build(struct scene_mirror *mirror, const struct scene_mirror_options *opt
+              struct scene *scene) {
+     struct vtx_shader vertices[6] = {};
+ 
++    mirror->src = options->src;
+     rect_build(vertices, &options->src, &options->dst, options->src_rgba, mirror->dst_rgba);
+ 
+     server_gl_with(scene->gl, false) {
+@@ -377,12 +381,18 @@ on_gl_frame(struct wl_listener *listener, void *data) {
+     //
+     // Checked before entering the GL context, which costs two eglMakeCurrent calls.
+     bool content = should_draw_frame(scene);
++
++    // Drawn into the game buffer, which needs no blank frames afterwards. Never throttled, since
++    // every game frame has to carry the scene.
++    if (content && draw_inplace(scene)) {
++        server_gl_unmap(scene->gl);
++        scene->skipped_frames = 2;
++        return;
++    }
++
+     if (!content && scene->skipped_frames >= 2) {
+         // A blank surface still sits above the game, so the host would keep blending it.
+-        if (scene->skipped_frames == 2) {
+-            server_gl_unmap(scene->gl);
+-            scene->skipped_frames++;
+-        }
++        server_gl_unmap(scene->gl);
+         return;
+     }
+ 
+@@ -581,6 +591,33 @@ should_draw_frame(struct scene *scene) {
+            wl_list_length(&scene->objects.unsorted_images);
+ }
+ 
++static void
++draw_objects_above(struct scene *scene) {
++    // The OpenGL context must be current.
++
++    struct scene_object *object;
++    wl_list_for_each (object, &scene->objects.unsorted_mirrors, link) {
++        object_render(object);
++    }
++    wl_list_for_each (object, &scene->objects.unsorted_images, link) {
++        object_render(object);
++    }
++    wl_list_for_each (object, &scene->objects.unsorted_text, link) {
++        object_render(object);
++    }
++    wl_list_for_each (object, &scene->objects.sorted, link) {
++        if (object->depth >= 0) {
++            object_render(object);
++        }
++    }
++
++    if (util_debug_enabled) {
++        draw_debug_text(scene);
++    }
++
++    glUseProgram(0);
++}
++
+ static void
+ draw_frame(struct scene *scene) {
+     // The OpenGL context must be current.
+@@ -608,27 +645,60 @@ draw_frame(struct scene *scene) {
+     }
+     glDisable(GL_STENCIL_TEST);
+ 
+-    wl_list_for_each (object, &scene->objects.unsorted_mirrors, link) {
+-        object_render(object);
++    draw_objects_above(scene);
++    damage_swap(scene);
++}
++
++static void
++src_add(struct wl_array *srcs, const struct box *src) {
++    struct box *slot = wl_array_add(srcs, sizeof(*slot));
++    check_alloc(slot);
++    *slot = *src;
++}
++
++// Draws the scene into the game buffer being committed, when the game fills the window. Objects
++// with negative depth are behind the game there, so they are skipped.
++static bool
++draw_inplace(struct scene *scene) {
++    // Every shader has to be able to flip y for this to come out the right way up.
++    for (size_t i = 0; i < scene->shaders.count; i++) {
++        if (!server_gl_shader_can_flip(scene->shaders.data[i].shader)) {
++            return false;
++        }
+     }
+-    wl_list_for_each (object, &scene->objects.unsorted_images, link) {
+-        object_render(object);
++    if (!server_gl_inplace_possible(scene->gl)) {
++        return false;
+     }
+-    wl_list_for_each (object, &scene->objects.unsorted_text, link) {
+-        object_render(object);
++
++    // Reused, so it only allocates when there are more mirrors than ever before.
++    struct wl_array *srcs = &scene->inplace_srcs;
++    srcs->size = 0;
++    struct scene_object *object;
++    wl_list_for_each (object, &scene->objects.unsorted_mirrors, link) {
++        src_add(srcs, &scene_mirror_from_object(object)->src);
+     }
+     wl_list_for_each (object, &scene->objects.sorted, link) {
+-        if (object->depth >= 0) {
+-            object_render(object);
++        if (object->type == SCENE_OBJECT_MIRROR && object->depth >= 0) {
++            src_add(srcs, &scene_mirror_from_object(object)->src);
+         }
+     }
+ 
+-    if (util_debug_enabled) {
+-        draw_debug_text(scene);
++    bool ok = false;
++    server_gl_with(scene->gl, false) {
++        ok = server_gl_inplace_begin(scene->gl, srcs->data, srcs->size / sizeof(struct box));
++        if (ok) {
++            // Leave the game's alpha alone.
++            glEnable(GL_BLEND);
++            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
++
++            draw_objects_above(scene);
++            server_gl_inplace_end(scene->gl);
++        }
+     }
+ 
+-    glUseProgram(0);
+-    damage_swap(scene);
++    // Damage only describes the overlay.
++    scene->damage.current.size = 0;
++    return ok;
+ }
+ 
+ static void
+@@ -843,6 +913,7 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
+     wl_list_init(&scene->objects.unsorted_text);
+ 
+     wl_array_init(&scene->damage.current);
++    wl_array_init(&scene->inplace_srcs);
+     wl_array_init(&scene->damage.previous);
+ 
+     return scene;
+@@ -874,6 +945,7 @@ scene_destroy(struct scene *scene) {
+     wl_list_remove(&scene->on_gl_frame.link);
+ 
+     wl_array_release(&scene->damage.current);
++    wl_array_release(&scene->inplace_srcs);
+     wl_array_release(&scene->damage.previous);
+     free(scene);
+ }
+diff --git a/waywall/server/gl.c b/waywall/server/gl.c
+index 9302d75..df83c7e 100644
+--- a/waywall/server/gl.c
++++ b/waywall/server/gl.c
+@@ -16,6 +16,8 @@
+ #include <EGL/eglext.h>
+ #include <spng.h>
+ #include <stdio.h>
++#include <string.h>
++#include <unistd.h>
+ #include <wayland-client-core.h>
+ #include <wayland-egl.h>
+ 
+@@ -110,6 +112,9 @@ struct gl_buffer {
+     struct server_buffer *parent;
+     EGLImageKHR image; // imported DMABUF - must not be modified
+     GLuint texture;    // must not be modified
++
++    GLuint fbo; // lazily created for drawing into the buffer
++    bool fbo_failed;
+ };
+ 
+ // clang-format off
+@@ -227,7 +232,7 @@ capture_pick(struct server_gl *gl) {
+ 
+ // Returns a sync_file that signals once waywall's GL work so far is done, or -1 if it already is.
+ static int
+-capture_read_fence(struct server_gl *gl) {
++gl_fence(struct server_gl *gl) {
+     if (gl->egl.DupNativeFenceFDANDROID) {
+         EGLSync sync =
+             eglCreateSync(gl->egl.display, EGL_SYNC_NATIVE_FENCE_ANDROID, (EGLAttrib[]){EGL_NONE});
+@@ -414,6 +419,9 @@ gl_buffer_destroy(struct gl_buffer *gl_buffer) {
+ 
+     gl_make_current(gl_buffer->gl);
+ 
++    if (gl_buffer->fbo) {
++        glDeleteFramebuffers(1, &gl_buffer->fbo);
++    }
+     glDeleteTextures(1, &gl_buffer->texture);
+     gl_buffer->gl->egl.DestroyImageKHR(gl_buffer->gl->egl.display, gl_buffer->image);
+ 
+@@ -749,6 +757,9 @@ server_gl_destroy(struct server_gl *gl) {
+     wl_list_for_each_safe (gl_buffer, gl_buffer_tmp, &gl->capture.buffers, link) {
+         gl_buffer_destroy(gl_buffer);
+     }
++    if (gl->inplace.scratch) {
++        glDeleteTextures(1, &gl->inplace.scratch);
++    }
+ 
+     // Destroy surface resources.
+     wl_list_remove(&gl->on_ui_resize.link);
+@@ -788,13 +799,44 @@ server_gl_exit(struct server_gl *gl) {
+     }
+ }
+ 
++// Renames the vertex shader's main and calls it from a new main that can flip y, so drawing into
++// the game buffer (where row 0 is the top) works with any vertex shader, including user ones.
++static char *
++wrap_vertex_main(const char *src) {
++    static const char old_name[] = "void main";
++    static const char new_name[] = "void ww_user_main";
++    static const char tail[] = "\nuniform float u_ww_flip;\n"
++                               "void main() {\n"
++                               "    ww_user_main();\n"
++                               "    gl_Position.y *= u_ww_flip;\n"
++                               "}\n";
++
++    const char *main = strstr(src, old_name);
++    if (!main) {
++        return nullptr;
++    }
++
++    size_t prefix = (size_t)(main - src);
++    const char *rest = main + strlen(old_name);
++    char *out = zalloc(prefix + strlen(new_name) + strlen(rest) + strlen(tail) + 1, 1);
++    memcpy(out, src, prefix);
++    strcat(out, new_name);
++    strcat(out, rest);
++    strcat(out, tail);
++    return out;
++}
++
+ struct server_gl_shader *
+ server_gl_compile(struct server_gl *gl, const char *vert, const char *frag) {
+     // The OpenGL context must be current.
+ 
+     struct server_gl_shader *shader = zalloc(1, sizeof(*shader));
++    shader->gl = gl;
+ 
+-    if (!compile_shader(&shader->vert, GL_VERTEX_SHADER, vert)) {
++    char *wrapped = wrap_vertex_main(vert);
++    bool ok = compile_shader(&shader->vert, GL_VERTEX_SHADER, wrapped ? wrapped : vert);
++    free(wrapped);
++    if (!ok) {
+         goto fail_vert;
+     }
+     if (!compile_shader(&shader->frag, GL_FRAGMENT_SHADER, frag)) {
+@@ -804,6 +846,14 @@ server_gl_compile(struct server_gl *gl, const char *vert, const char *frag) {
+         goto fail_link;
+     }
+ 
++    shader->u_flip = wrapped ? glGetUniformLocation(shader->program, "u_ww_flip") : -1;
++    if (shader->u_flip >= 0) {
++        // Uniforms start at 0, which would collapse everything onto one line.
++        glUseProgram(shader->program);
++        glUniform1f(shader->u_flip, 1.0f);
++        glUseProgram(0);
++    }
++
+     return shader;
+ 
+ fail_link:
+@@ -820,6 +870,11 @@ fail_vert:
+ 
+ GLuint
+ server_gl_get_capture(struct server_gl *gl) {
++    // While drawing into the game buffer, mirrors read copies of their sources instead.
++    if (gl->inplace.active) {
++        return gl->inplace.scratch;
++    }
++
+     if (!gl->capture.picked && gl->capture.surface) {
+         gl->capture.picked = true;
+ 
+@@ -840,6 +895,150 @@ server_gl_get_capture_size(struct server_gl *gl, int32_t *width, int32_t *height
+     server_buffer_get_size(gl->capture.current->parent, width, height);
+ }
+ 
++// Makes the GPU wait for sync_file (taken over) before running later GL commands.
++static bool
++gl_wait_fence(struct server_gl *gl, int sync_file) {
++    EGLAttrib attribs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, sync_file, EGL_NONE};
++    EGLSync sync = eglCreateSync(gl->egl.display, EGL_SYNC_NATIVE_FENCE_ANDROID, attribs);
++    if (sync == EGL_NO_SYNC) {
++        close(sync_file);
++        return false;
++    }
++
++    bool ok = eglWaitSync(gl->egl.display, sync, 0);
++    eglDestroySync(gl->egl.display, sync);
++    return ok;
++}
++
++static bool
++gl_buffer_bind_fbo(struct gl_buffer *buffer) {
++    if (buffer->fbo_failed) {
++        return false;
++    }
++    if (buffer->fbo) {
++        glBindFramebuffer(GL_FRAMEBUFFER, buffer->fbo);
++        return true;
++    }
++
++    glGenFramebuffers(1, &buffer->fbo);
++    glBindFramebuffer(GL_FRAMEBUFFER, buffer->fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, buffer->texture, 0);
++    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
++        return true;
++    }
++
++    ww_log(LOG_WARN, "game buffer is not renderable, drawing on the overlay instead");
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    glDeleteFramebuffers(1, &buffer->fbo);
++    buffer->fbo = 0;
++    buffer->fbo_failed = true;
++    return false;
++}
++
++// Copies the mirror sources out of the game buffer (bound as the framebuffer), so mirrors drawn
++// over another mirror's source still read the game's pixels.
++static void
++inplace_copy_sources(struct server_gl *gl, int32_t width, int32_t height, const struct box *srcs,
++                     size_t num_srcs) {
++    if (num_srcs == 0) {
++        return;
++    }
++
++    if (!gl->inplace.scratch) {
++        glGenTextures(1, &gl->inplace.scratch);
++    }
++    gl_using_texture(GL_TEXTURE_2D, gl->inplace.scratch) {
++        if (gl->inplace.width != width || gl->inplace.height != height) {
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++            // RGB is a valid copy target for both XRGB and ARGB game buffers.
++            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE,
++                         nullptr);
++            gl->inplace.width = width;
++            gl->inplace.height = height;
++        }
++
++        // Framebuffer rows are buffer rows, so coordinates carry over unchanged. Padded by a pixel
++        // for shaders that sample neighbours.
++        for (size_t i = 0; i < num_srcs; i++) {
++            int32_t x1 = srcs[i].x - 1, y1 = srcs[i].y - 1;
++            int32_t x2 = srcs[i].x + srcs[i].width + 1, y2 = srcs[i].y + srcs[i].height + 1;
++            x1 = x1 < 0 ? 0 : x1;
++            y1 = y1 < 0 ? 0 : y1;
++            x2 = x2 > width ? width : x2;
++            y2 = y2 > height ? height : y2;
++            if (x2 > x1 && y2 > y1) {
++                glCopyTexSubImage2D(GL_TEXTURE_2D, 0, x1, y1, x1, y1, x2 - x1, y2 - y1);
++            }
++        }
++    }
++}
++
++bool
++server_gl_inplace_possible(struct server_gl *gl) {
++    // Only the buffer being committed can be drawn into: the host has not seen it yet, while an
++    // older one may be on screen. It also has to fill the window, and the host has to be able to
++    // wait for waywall's draws.
++    struct server_surface *surface = gl->capture.surface;
++    if (!surface || !gl->egl.DupNativeFenceFDANDROID ||
++        !(surface->pending.present & SURFACE_STATE_BUFFER) || !surface->pending.buffer) {
++        return false;
++    }
++
++    int32_t width, height;
++    server_buffer_get_size(surface->pending.buffer, &width, &height);
++    return width == gl->server->ui->render_width && height == gl->server->ui->render_height;
++}
++
++bool
++server_gl_inplace_begin(struct server_gl *gl, const struct box *srcs, size_t num_srcs) {
++    // The OpenGL context must be current.
++
++    if (!server_gl_inplace_possible(gl)) {
++        return false;
++    }
++    struct server_surface *surface = gl->capture.surface;
++    int32_t width, height;
++    server_buffer_get_size(surface->pending.buffer, &width, &height);
++
++    struct gl_buffer *buffer = capture_import(gl, surface->pending.buffer);
++    if (!buffer || !gl_buffer_bind_fbo(buffer)) {
++        return false;
++    }
++
++    // The game may still be rendering it. The GPU waits, not waywall.
++    int acquire = server_drm_syncobj_acquire_fence(gl->server->drm_syncobj, surface);
++    if (acquire < 0 || !gl_wait_fence(gl, acquire)) {
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        return false;
++    }
++
++    gl->capture.current = buffer;
++    gl->capture.picked = true;
++    inplace_copy_sources(gl, width, height, srcs, num_srcs);
++
++    glViewport(0, 0, width, height);
++    gl->inplace.active = true;
++    return true;
++}
++
++void
++server_gl_inplace_end(struct server_gl *gl) {
++    // The OpenGL context must be current.
++
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    gl->inplace.active = false;
++
++    // The host waits for waywall's draws, which waited for the game's.
++    int fence = gl_fence(gl);
++    if (fence >= 0 && !server_drm_syncobj_set_acquire_fence(gl->server->drm_syncobj,
++                                                            gl->capture.surface, fence)) {
++        glFinish();
++    }
++}
++
+ void
+ server_gl_set_capture(struct server_gl *gl, struct server_surface *surface) {
+     if (gl->capture.surface) {
+@@ -870,6 +1069,11 @@ server_gl_should_draw(struct server_gl *gl) {
+ 
+ void
+ server_gl_unmap(struct server_gl *gl) {
++    if (!gl->surface.mapped) {
++        return;
++    }
++    gl->surface.mapped = false;
++
+     wl_surface_attach(gl->surface.remote, nullptr, 0, 0);
+     wl_surface_commit(gl->surface.remote);
+ 
+@@ -909,7 +1113,7 @@ void
+ server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size_t count) {
+     if (gl->capture.read && gl->capture.explicit_sync) {
+         server_drm_syncobj_read_end(gl->server->drm_syncobj, gl->capture.surface,
+-                                    capture_read_fence(gl));
++                                    gl_fence(gl));
+     }
+ 
+     // HACK: NVIDIA bug workaround. Check git blame for details.
+@@ -933,6 +1137,7 @@ server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size_t co
+ 
+     eglSwapInterval(gl->egl.display, 0);
+     swap_with_damage(gl, damage, count);
++    gl->surface.mapped = true;
+ }
+ 
+ void
+@@ -951,4 +1156,15 @@ server_gl_shader_use(struct server_gl_shader *shader) {
+     // The OpenGL context must be current.
+ 
+     glUseProgram(shader->program);
++
++    bool flip = shader->gl->inplace.active;
++    if (shader->u_flip >= 0 && shader->flipped != flip) {
++        glUniform1f(shader->u_flip, flip ? -1.0f : 1.0f);
++        shader->flipped = flip;
++    }
++}
++
++bool
++server_gl_shader_can_flip(struct server_gl_shader *shader) {
++    return shader->u_flip >= 0;
+ }
+diff --git a/waywall/server/wp_linux_drm_syncobj.c b/waywall/server/wp_linux_drm_syncobj.c
+index 5bb1f32..6252152 100644
+--- a/waywall/server/wp_linux_drm_syncobj.c
++++ b/waywall/server/wp_linux_drm_syncobj.c
+@@ -134,6 +134,22 @@ fence_replace(int *dst, int fd) {
+     *dst = fd;
+ }
+ 
++// Creates a timeline owned by waywall and shared with the host, at point 0, or returns nullptr.
++static struct release_timeline *
++release_timeline_create(struct server_drm_syncobj_manager *manager) {
++    struct release_timeline *timeline = zalloc(1, sizeof(*timeline));
++    int fd = util_syncobj_create(&timeline->handle);
++    if (fd < 0) {
++        free(timeline);
++        return nullptr;
++    }
++
++    timeline->remote = wp_linux_drm_syncobj_manager_v1_import_timeline(manager->remote, fd);
++    check_alloc(timeline->remote);
++    close(fd);
++    return timeline;
++}
++
+ // Returns an idle release timeline with a fresh point, or nullptr.
+ static struct release_timeline *
+ release_timeline_get(struct server_drm_syncobj_surface *syncobj_surface) {
+@@ -149,20 +165,13 @@ release_timeline_get(struct server_drm_syncobj_surface *syncobj_surface) {
+         return nullptr;
+     }
+ 
+-    timeline = zalloc(1, sizeof(*timeline));
+-    int fd = util_syncobj_create(&timeline->handle);
+-    if (fd < 0) {
++    timeline = release_timeline_create(syncobj_surface->manager);
++    if (!timeline) {
+         ww_log(LOG_WARN, "failed to create a release timeline, mirrors may flicker");
+         syncobj_surface->release_failed = true;
+-        free(timeline);
+         return nullptr;
+     }
+ 
+-    timeline->remote =
+-        wp_linux_drm_syncobj_manager_v1_import_timeline(syncobj_surface->manager->remote, fd);
+-    check_alloc(timeline->remote);
+-    close(fd);
+-
+     timeline->point = 1;
+     return timeline;
+ }
+@@ -365,15 +374,38 @@ holds_finish(struct server_drm_syncobj_surface *syncobj_surface) {
+     }
+ }
+ 
++static void
++acquire_override_send(struct server_drm_syncobj_surface *syncobj_surface) {
++    struct release_timeline *timeline = syncobj_surface->acquire_timeline;
++    wp_linux_drm_syncobj_surface_v1_set_acquire_point(syncobj_surface->remote, timeline->remote,
++                                                      (uint32_t)(timeline->point >> 32),
++                                                      (uint32_t)timeline->point);
++    syncobj_surface->acquire_override = false;
++}
++
++// The acquire point of the commit being handled. Listeners on the surface's commit signal run in
++// no fixed order, so it is still pending if this file's listener has not run yet.
++static struct server_drm_syncobj_point *
++acquire_in_commit(struct server_drm_syncobj_surface *syncobj_surface) {
++    return (syncobj_surface->pending.present & SYNCOBJ_SURFACE_STATE_ACQUIRE)
++               ? &syncobj_surface->pending.acquire
++               : &syncobj_surface->current.acquire;
++}
++
+ static void
+ on_surface_commit(struct wl_listener *listener, void *data) {
+     struct server_drm_syncobj_surface *syncobj_surface =
+         wl_container_of(listener, syncobj_surface, on_surface_commit);
+ 
+     if (syncobj_surface->pending.present & SYNCOBJ_SURFACE_STATE_ACQUIRE) {
+-        wp_linux_drm_syncobj_surface_v1_set_acquire_point(
+-            syncobj_surface->remote, syncobj_surface->pending.acquire.timeline->remote,
+-            syncobj_surface->pending.acquire.point_hi, syncobj_surface->pending.acquire.point_lo);
++        if (syncobj_surface->acquire_override) {
++            acquire_override_send(syncobj_surface);
++        } else {
++            wp_linux_drm_syncobj_surface_v1_set_acquire_point(
++                syncobj_surface->remote, syncobj_surface->pending.acquire.timeline->remote,
++                syncobj_surface->pending.acquire.point_hi,
++                syncobj_surface->pending.acquire.point_lo);
++        }
+ 
+         set_and_ref_timeline(&syncobj_surface->current.acquire.timeline,
+                              syncobj_surface->pending.acquire.timeline);
+@@ -428,6 +460,9 @@ drm_syncobj_surface_resource_destroy(struct wl_resource *resource) {
+ 
+     holds_finish(syncobj_surface);
+     release_timelines_finish(syncobj_surface);
++    if (syncobj_surface->acquire_timeline) {
++        release_timeline_destroy(syncobj_surface->acquire_timeline);
++    }
+ 
+     wp_linux_drm_syncobj_surface_v1_destroy(syncobj_surface->remote);
+ 
+@@ -718,3 +753,62 @@ server_drm_syncobj_read_stop(struct server_drm_syncobj_manager *manager,
+         reading_set(syncobj_surface, nullptr);
+     }
+ }
++
++static struct server_drm_syncobj_surface *
++writer_find(struct server_drm_syncobj_manager *manager, struct server_surface *surface) {
++    if (!manager || !util_syncobj_available()) {
++        return nullptr;
++    }
++    return syncobj_surface_find(manager, surface);
++}
++
++int
++server_drm_syncobj_acquire_fence(struct server_drm_syncobj_manager *manager,
++                                 struct server_surface *surface) {
++    struct server_drm_syncobj_surface *syncobj_surface = writer_find(manager, surface);
++    if (!syncobj_surface) {
++        return -1;
++    }
++
++    struct server_drm_syncobj_point *point = acquire_in_commit(syncobj_surface);
++    if (!point->timeline || !point->timeline->handle) {
++        return -1;
++    }
++    return util_syncobj_export_point(point->timeline->handle, point_value(point));
++}
++
++bool
++server_drm_syncobj_set_acquire_fence(struct server_drm_syncobj_manager *manager,
++                                     struct server_surface *surface, int sync_file) {
++    struct server_drm_syncobj_surface *syncobj_surface = writer_find(manager, surface);
++    if (!syncobj_surface) {
++        goto fail;
++    }
++
++    if (!syncobj_surface->acquire_timeline) {
++        syncobj_surface->acquire_timeline = release_timeline_create(manager);
++        if (!syncobj_surface->acquire_timeline) {
++            goto fail;
++        }
++    }
++
++    // Points only go up, and waywall's draws finish in order, so one timeline is enough.
++    struct release_timeline *timeline = syncobj_surface->acquire_timeline;
++    if (!util_syncobj_import_point(timeline->handle, timeline->point + 1, sync_file)) {
++        goto fail;
++    }
++    timeline->point++;
++    close(sync_file);
++
++    // Replace the game's acquire point for this commit, now if it was already forwarded.
++    if (syncobj_surface->pending.present & SYNCOBJ_SURFACE_STATE_ACQUIRE) {
++        syncobj_surface->acquire_override = true;
++    } else {
++        acquire_override_send(syncobj_surface);
++    }
++    return true;
++
++fail:
++    close(sync_file);
++    return false;
++}
