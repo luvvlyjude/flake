@@ -9,6 +9,7 @@
       self.nixosModules.luvvlyPcConfiguration
       self.nixosModules.luvvlyPcHardware
       self.nixosModules.core
+      self.nixosModules.limine
 
       self.nixosModules.fans
       self.nixosModules.nvidia

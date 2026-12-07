@@ -3,7 +3,6 @@
   flake.nixosModules.core = {
     imports = [
       self.nixosModules.home-manager
-      self.nixosModules.limine
       self.nixosModules.localization
       self.nixosModules.nix
       self.nixosModules.tty
