@@ -23,9 +23,7 @@
         # so move it to updates/, which depmod always prefers. Last make flag wins.
         extraModulePackages = [
           (config.boot.kernelPackages.it87.overrideAttrs (old: {
-            makeFlags = old.makeFlags ++ [
-              "MODDESTDIR=$(out)/lib/modules/${config.boot.kernelPackages.kernel.modDirVersion}/updates"
-            ];
+            makeFlags = old.makeFlags ++ [ "INSTALL_MOD_DIR=updates" ];
           }))
         ];
         # Gigabyte's ACPI claims the chip's ports, so it87 refuses to load without this
