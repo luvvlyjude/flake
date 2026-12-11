@@ -84,7 +84,7 @@
     llm-agents.url = "github:numtide/llm-agents.nix";
 
     mcsr-nixos = {
-      url = "https://git.uku3lig.net/luvvlyjude/mcsr-nixos/archive/tmpfs-symlink.tar.gz";
+      url = "github:luvvlyjude/mcsr-nixos/saves-manager";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
