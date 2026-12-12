@@ -442,6 +442,7 @@
         "sops-nix": "sops-nix",
         "systems": "systems_3",
         "treefmt-nix": "treefmt-nix",
+        "waywall-config": "waywall-config",
         "zen-browser": "zen-browser"
       }
     },
@@ -565,6 +566,24 @@
         "owner": "numtide",
         "repo": "treefmt-nix",
         "type": "github"
+      }
+    },
+    "waywall-config": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796539443,
+        "narHash": "sha256-P79LtF4mCjFwC1U+YiS02nGunTGTfaX+NUlSmiIqHBE=",
+        "ref": "refs/heads/main",
+        "rev": "42c811e1b65ccb0f85bdd093c1958125ed77a00c",
+        "revCount": 15,
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/luvvlyjude/waywall-config"
+      },
+      "original": {
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/luvvlyjude/waywall-config"
       }
     },
     "zen-browser": {

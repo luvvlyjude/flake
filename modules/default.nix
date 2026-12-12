@@ -44,11 +44,6 @@
 
         programs.nixfmt.enable = true;
         programs.stylua.enable = true;
-
-        # external submodule
-        settings.global.excludes = [
-          "modules/pieces/gaming/minecraft/waywall-config/ww_temporary_ninbot/**"
-        ];
       };
     };
 }

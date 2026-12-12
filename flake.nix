@@ -2,8 +2,6 @@
   description = "Jude's Flake :3";
 
   inputs = {
-    self.submodules = true;
-
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     systems.url = "github:nix-systems/x86_64-linux";
 
@@ -106,6 +104,11 @@
     treefmt-nix = {
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    waywall-config = {
+      url = "git+https://github.com/luvvlyjude/waywall-config?submodules=1";
+      flake = false;
     };
 
     zen-browser = {

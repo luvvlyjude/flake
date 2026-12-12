@@ -34,9 +34,12 @@
       ];
 
       home.file = {
-        # live-editable while tuning; back to ./waywall-config when settled
+        # settled: pinned flake input
+        # ".config/waywall".source = inputs.waywall-config;
+
+        # tuning: live-editable clone
         ".config/waywall".source =
-          config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/Projects/flake/modules/pieces/gaming/minecraft/waywall-config";
+          config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/Projects/waywall-config";
       };
     };
 }
