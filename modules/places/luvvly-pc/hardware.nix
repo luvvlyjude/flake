@@ -1,3 +1,4 @@
+{ inputs, ... }:
 {
   flake.nixosModules.luvvlyPcHardware =
     {
@@ -5,6 +6,8 @@
       ...
     }:
     {
+      imports = [ inputs.bcachefs-tools.nixosModules.default ];
+
       boot = {
         initrd.availableKernelModules = [
           "nvme"
@@ -51,7 +54,13 @@
           {
             device = "UUID=${uuid}";
             fsType = "bcachefs";
-            options = [ "x-systemd.wants=bcachefs-wait-devices@${uuid}.service" ];
+            options = [
+              "x-systemd.wants=bcachefs-wait-devices@${uuid}.service"
+              # recovery passes can outlast systemd's 90s default, which would kill the mount
+              "x-systemd.mount-timeout=infinity"
+              # keeps 1.39 able to mount /, drop once 1.40 is trusted
+              "version_upgrade=compatible"
+            ];
           };
 
         "/boot" = {
