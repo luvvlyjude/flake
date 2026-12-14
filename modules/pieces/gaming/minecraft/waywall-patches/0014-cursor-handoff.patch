@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Sat, 5 Dec 2026 21:20:29 -0800
-Subject: [PATCH 14/16] scene: let the host draw the cursor when the game is
+Subject: [PATCH 14/17] scene: let the host draw the cursor when the game is
  too slow for it
 
 A cursor drawn into game frames is up to a frame gap old, while the host cursor moves with the mouse but costs a composite. Once per refresh, waywall counts the game frames during it and draws the cursor itself only with at least experimental.cursor_frames_per_refresh of them (default 2, which keeps it under half a refresh old); below that the host draws it. When no game frame comes for two refreshes, waywall hands over at once: the host cursor first, since it shows at once, then a cover over the cursor stuck in the last game frame, made from the game pixels saved from under it. Taking it back, it hides the host cursor a game frame later, so there is never a frame without one.
@@ -26,10 +26,10 @@ index f5f6a56..9418ed2 100644
  
      struct {
 diff --git a/include/scene.h b/include/scene.h
-index a303b5c..b4633f4 100644
+index a6a79c6..fc9f417 100644
 --- a/include/scene.h
 +++ b/include/scene.h
-@@ -51,10 +51,23 @@ struct scene {
+@@ -49,10 +49,23 @@ struct scene {
      // waywall's own cursor, drawn while drawing in place (experimental.draw_cursor).
      struct {
          bool enabled, drawn;
@@ -82,7 +82,7 @@ index 8a24ed7..f62d821 100644
  }
  
 diff --git a/waywall/scene.c b/waywall/scene.c
-index c6d78a0..14f8c82 100644
+index dd39ef7..8ae5a9e 100644
 --- a/waywall/scene.c
 +++ b/waywall/scene.c
 @@ -1,4 +1,5 @@
@@ -110,9 +110,9 @@ index c6d78a0..14f8c82 100644
  static void restack(struct scene *scene, bool inplace);
  static void draw_objects_above(struct scene *scene);
  static void draw_vertex_list(struct scene_shader *shader, size_t num_vertices);
-@@ -396,10 +402,23 @@ on_gl_frame(struct wl_listener *listener, void *data) {
-     // Drawn into the game buffer, which needs no blank frames afterwards. Never throttled, since
-     // every game frame has to carry the scene.
+@@ -383,10 +389,23 @@ on_gl_frame(struct wl_listener *listener, void *data) {
+ 
+     // Drawn into the game buffer. Never throttled, since every game frame has to carry the scene.
      scene->cursor.drawn = false;
 +    cursor_choose(scene, cursor);
      bool inplace = (content || views || cursor) && views_ready && draw_inplace(scene);
@@ -134,9 +134,9 @@ index c6d78a0..14f8c82 100644
 +    }
 +    scene->cursor.was_drawn = scene->cursor.drawn;
      restack(scene, inplace);
-     if (inplace) {
-         server_gl_unmap(scene->gl);
-@@ -814,11 +833,135 @@ cursor_load(struct scene *scene, int size) {
+ 
+     // Committing this surface at another time than the game tends to break VRR, and the host has to
+@@ -802,11 +821,135 @@ cursor_load(struct scene *scene, int size) {
      return true;
  }
  
@@ -273,7 +273,7 @@ index c6d78a0..14f8c82 100644
          return;
      }
  
-@@ -836,6 +979,7 @@ draw_cursor(struct scene *scene) {
+@@ -824,6 +967,7 @@ draw_cursor(struct scene *scene) {
          .width = scene->cursor.width,
          .height = scene->cursor.height,
      };
@@ -281,7 +281,7 @@ index c6d78a0..14f8c82 100644
  
      // Xcursor pixels are premultiplied.
      glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
-@@ -1040,6 +1184,7 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
+@@ -1028,6 +1172,7 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
      scene->gl = gl;
      scene->ui = ui;
      scene->cursor.enabled = cfg->experimental.draw_cursor;
@@ -289,7 +289,7 @@ index c6d78a0..14f8c82 100644
  
      // Initialize OpenGL resources.
      server_gl_with(scene->gl, false) {
-@@ -1109,6 +1254,10 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
+@@ -1097,6 +1242,10 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
      scene->on_gl_frame.notify = on_gl_frame;
      wl_signal_add(&gl->events.frame, &scene->on_gl_frame);
  
@@ -300,7 +300,7 @@ index c6d78a0..14f8c82 100644
      wl_list_init(&scene->objects.sorted);
      wl_list_init(&scene->objects.unsorted_images);
      wl_list_init(&scene->objects.unsorted_mirrors);
-@@ -1143,7 +1292,9 @@ scene_destroy(struct scene *scene) {
+@@ -1131,7 +1280,9 @@ scene_destroy(struct scene *scene) {
                                        scene->buffers.rect});
          glDeleteTextures(1, &scene->buffers.font_tex);
          glDeleteTextures(1, &scene->cursor.tex);
@@ -311,10 +311,10 @@ index c6d78a0..14f8c82 100644
  
      wl_list_remove(&scene->on_gl_frame.link);
 diff --git a/waywall/wrap.c b/waywall/wrap.c
-index 7d10b0d..364ea14 100644
+index c3d2a22..8fcaea8 100644
 --- a/waywall/wrap.c
 +++ b/waywall/wrap.c
-@@ -663,6 +663,7 @@ wrap_set_config(struct wrap *wrap, struct config *cfg) {
+@@ -659,6 +659,7 @@ wrap_set_config(struct wrap *wrap, struct config *cfg) {
  
      wrap->cfg = cfg;
      wrap->scene->cursor.enabled = cfg->experimental.draw_cursor;

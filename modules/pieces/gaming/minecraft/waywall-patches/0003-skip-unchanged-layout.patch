@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sun, 13 Dec 2026 11:56:59 -0800
+Subject: [PATCH 03/17] ui: only commit the parent surface when the view moves
+
+Every game commit set the centered view's subsurface position again and committed the parent, even when nothing had moved. The host applies that at once, while the game's own commit waits for its acquire fence, so it can present the old picture first and the new one a moment later. Jay did this for over half of the game's frames, which doubles its work and keeps adaptive sync from following the game's frame rate.
+
+When the view does move, the same gap showed the old picture in the new place. Sync the subsurface for that one commit, so the host applies the position and the new buffer together.
+
+Two things relied on the commit per game frame, so do them explicitly:
+- Stacking the game below the scene. Stack it when its subsurface is created, so it goes out with the same commit (idea from tesselslate/waywall#92).
+- Updating floating views, which are synced. Commit the parent after each of their commits.
+---
+ include/server/surface.h       |  5 ++--
+ include/server/ui.h            |  2 ++
+ waywall/server/surface.c       |  1 +
+ waywall/server/ui.c            | 49 +++++++++++++++++++++++++++++-----
+ waywall/server/wl_compositor.c |  1 +
+ waywall/wrap.c                 |  4 ---
+ 6 files changed, 50 insertions(+), 12 deletions(-)
+
+diff --git a/include/server/surface.h b/include/server/surface.h
+index 37eb4c3..1dade9b 100644
+--- a/include/server/surface.h
++++ b/include/server/surface.h
+@@ -26,8 +26,9 @@ struct server_surface {
+     struct wl_resource *role_resource;
+ 
+     struct {
+-        struct wl_signal commit;  // data: struct server_surface *
+-        struct wl_signal destroy; // data: struct server_surface *
++        struct wl_signal commit;    // data: struct server_surface *, not yet sent to the host
++        struct wl_signal committed; // data: struct server_surface *, sent to the host
++        struct wl_signal destroy;   // data: struct server_surface *
+     } events;
+ };
+ 
+diff --git a/include/server/ui.h b/include/server/ui.h
+index 34df16f..16c48fe 100644
+--- a/include/server/ui.h
++++ b/include/server/ui.h
+@@ -64,6 +64,7 @@ struct server_view {
+     struct wp_alpha_modifier_surface_v1 *alpha_surface;
+     struct wl_subsurface *subsurface;
+     struct wp_viewport *viewport;
++    bool moving; // the position waits for the surface commit that moved it
+ 
+     struct server_view_state {
+         uint32_t x, y;
+@@ -83,6 +84,7 @@ struct server_view {
+     void *impl_data;
+ 
+     struct wl_listener on_surface_commit;
++    struct wl_listener on_surface_committed;
+ 
+     struct {
+         struct wl_signal destroy; // data: nullptr
+diff --git a/waywall/server/surface.c b/waywall/server/surface.c
+index bd21c67..1add2e1 100644
+--- a/waywall/server/surface.c
++++ b/waywall/server/surface.c
+@@ -181,6 +181,7 @@ surface_commit(struct wl_client *client, struct wl_resource *resource) {
+ 
+     surface_state_clear(&surface->pending);
+     wl_surface_commit(surface->remote);
++    wl_signal_emit_mutable(&surface->events.committed, surface);
+ }
+ 
+ static void
+diff --git a/waywall/server/ui.c b/waywall/server/ui.c
+index 34f2626..5c6e253 100644
+--- a/waywall/server/ui.c
++++ b/waywall/server/ui.c
+@@ -143,7 +143,7 @@ image_buffer_new(struct server *server, const char *path) {
+ }
+ 
+ static void
+-layout_centered(struct server_view *view) {
++layout_centered(struct server_view *view, bool force) {
+     ww_assert(view->subsurface);
+ 
+     int32_t buf_w, buf_h;
+@@ -161,7 +161,6 @@ layout_centered(struct server_view *view) {
+     int32_t y = (view->ui->height / 2) - (logical_h / 2);
+ 
+     if (x >= 0 && y >= 0) {
+-        wl_subsurface_set_position(view->subsurface, x, y);
+         wp_viewport_set_source(view->viewport, wl_fixed_from_int(-1), wl_fixed_from_int(-1),
+                                wl_fixed_from_int(-1), wl_fixed_from_int(-1));
+         wp_viewport_set_destination(view->viewport, logical_w, logical_h);
+@@ -179,14 +178,26 @@ layout_centered(struct server_view *view) {
+         x = x >= 0 ? x : 0;
+         y = y >= 0 ? y : 0;
+ 
+-        wl_subsurface_set_position(view->subsurface, x, y);
+         wp_viewport_set_source(view->viewport, wl_fixed_from_int(crop_x), wl_fixed_from_int(crop_y),
+                                wl_fixed_from_int(crop_buf_w), wl_fixed_from_int(crop_buf_h));
+         wp_viewport_set_destination(view->viewport, crop_logical_w, crop_logical_h);
+     }
+ 
++    // The host may present a frame for a parent commit alone, so only make one when the view moved.
++    if (!force && x == (int32_t)view->current.x && y == (int32_t)view->current.y) {
++        return;
++    }
++
+     view->current.x = x;
+     view->current.y = y;
++    wl_subsurface_set_position(view->subsurface, x, y);
++    if (!force) {
++        // The surface is being committed. Show the new position together with its new buffer, since
++        // the old one would be in the wrong place. See on_view_surface_committed.
++        wl_subsurface_set_sync(view->subsurface);
++        view->moving = true;
++        return;
++    }
+     wl_surface_commit(view->ui->tree.surface);
+ }
+ 
+@@ -337,7 +348,25 @@ on_view_surface_commit(struct wl_listener *listener, void *data) {
+     }
+ 
+     if (view->subsurface && view->current.centered) {
+-        layout_centered(view);
++        layout_centered(view, false);
++    }
++}
++
++static void
++on_view_surface_committed(struct wl_listener *listener, void *data) {
++    struct server_view *view = wl_container_of(listener, view, on_surface_committed);
++
++    if (!view->subsurface) {
++        return;
++    }
++
++    if (view->moving) {
++        view->moving = false;
++        wl_surface_commit(view->ui->tree.surface);
++        wl_subsurface_set_desync(view->subsurface);
++    } else if (!view->current.centered) {
++        // Floating views are synced (see layout_floating), so the host waits for the parent.
++        wl_surface_commit(view->ui->tree.surface);
+     }
+ }
+ 
+@@ -631,6 +660,10 @@ server_view_commit(struct server_view *view) {
+         check_alloc(view->subsurface);
+ 
+         wl_subsurface_set_desync(view->subsurface);
++        if (view->current.centered) {
++            // Right above its parent, so below the scene (images, mirrors, text) and floating views.
++            wl_subsurface_place_above(view->subsurface, view->ui->tree.surface);
++        }
+     } else if (visibility_changed && !view->current.visible) {
+         ww_assert(view->subsurface);
+ 
+@@ -640,7 +673,7 @@ server_view_commit(struct server_view *view) {
+ 
+     if (view->subsurface) {
+         if (view->current.centered) {
+-            layout_centered(view);
++            layout_centered(view, true);
+         } else {
+             layout_floating(view);
+         }
+@@ -652,7 +685,7 @@ server_view_commit(struct server_view *view) {
+ void
+ server_view_refresh(struct server_view *view) {
+     if (view->subsurface && view->current.centered) {
+-        layout_centered(view);
++        layout_centered(view, true);
+     }
+ }
+ 
+@@ -705,6 +738,9 @@ server_view_create(struct server_ui *ui, struct server_surface *surface,
+     view->on_surface_commit.notify = on_view_surface_commit;
+     wl_signal_add(&view->surface->events.commit, &view->on_surface_commit);
+ 
++    view->on_surface_committed.notify = on_view_surface_committed;
++    wl_signal_add(&view->surface->events.committed, &view->on_surface_committed);
++
+     wl_list_insert(&ui->views, &view->link);
+ 
+     wl_signal_init(&view->events.destroy);
+@@ -729,6 +765,7 @@ server_view_destroy(struct server_view *view) {
+     }
+     wp_viewport_destroy(view->viewport);
+     wl_list_remove(&view->on_surface_commit.link);
++    wl_list_remove(&view->on_surface_committed.link);
+     wl_list_remove(&view->link);
+     free(view);
+ }
+diff --git a/waywall/server/wl_compositor.c b/waywall/server/wl_compositor.c
+index 9119696..9f7e085 100644
+--- a/waywall/server/wl_compositor.c
++++ b/waywall/server/wl_compositor.c
+@@ -87,6 +87,7 @@ compositor_create_surface(struct wl_client *client, struct wl_resource *resource
+     surface->parent = compositor;
+ 
+     wl_signal_init(&surface->events.commit);
++    wl_signal_init(&surface->events.committed);
+     wl_signal_init(&surface->events.destroy);
+ 
+     wl_signal_emit_mutable(&compositor->events.new_surface, surface);
+diff --git a/waywall/wrap.c b/waywall/wrap.c
+index d6bb95a..92f3b47 100644
+--- a/waywall/wrap.c
++++ b/waywall/wrap.c
+@@ -408,10 +408,6 @@ on_view_create(struct wl_listener *listener, void *data) {
+     server_view_set_visible(wrap->view, true);
+     server_view_commit(wrap->view);
+ 
+-    // HACK: This is so that scene objects (images, mirrors, text) appear over the instance. This is
+-    // probably not the best spot to do it, though.
+-    wl_subsurface_place_below(wrap->view->subsurface, wrap->view->ui->tree.surface);
+-
+     server_gl_set_capture(wrap->gl, view->surface);
+ }
+ 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Sat, 5 Dec 2026 20:07:19 -0800
-Subject: [PATCH 11/16] scene: draw the cursor into the game buffer
+Subject: [PATCH 11/17] scene: draw the cursor into the game buffer
 
 With experimental.draw_cursor, waywall draws its cursor while drawing in place and hides the host's, so the host keeps scanning the frame out instead of compositing a software cursor on top. The pixels come from libXcursor, since libwayland-cursor does not expose them.
 ---
@@ -11,11 +11,11 @@ With experimental.draw_cursor, waywall draws its cursor while drawing in place a
  include/server/wl_seat.h |  1 +
  meson.build              |  2 +
  waywall/config/config.c  |  6 +++
- waywall/scene.c          | 96 ++++++++++++++++++++++++++++++++++++++--
- waywall/server/cursor.c  | 56 +++++++++++++++++++++++
+ waywall/scene.c          | 92 +++++++++++++++++++++++++++++++++++++++-
+ waywall/server/cursor.c  | 56 ++++++++++++++++++++++++
  waywall/server/wl_seat.c |  5 +++
  waywall/wrap.c           |  1 +
- 10 files changed, 188 insertions(+), 3 deletions(-)
+ 10 files changed, 186 insertions(+), 1 deletion(-)
 
 diff --git a/include/config/config.h b/include/config/config.h
 index a065e88..f5f6a56 100644
@@ -30,12 +30,12 @@ index a065e88..f5f6a56 100644
  
      struct {
 diff --git a/include/scene.h b/include/scene.h
-index 06884b6..a303b5c 100644
+index 468fe09..a6a79c6 100644
 --- a/include/scene.h
 +++ b/include/scene.h
-@@ -48,6 +48,15 @@ struct scene {
- 
-     int skipped_frames;
+@@ -46,6 +46,15 @@ struct scene {
+         struct wl_list unsorted_text;    // scene_object.link
+     } objects;
  
 +    // waywall's own cursor, drawn while drawing in place (experimental.draw_cursor).
 +    struct {
@@ -144,7 +144,7 @@ index 3996391..8a24ed7 100644
  }
  
 diff --git a/waywall/scene.c b/waywall/scene.c
-index 36c1e55..c6d78a0 100644
+index 48eb61b..dd39ef7 100644
 --- a/waywall/scene.c
 +++ b/waywall/scene.c
 @@ -1,7 +1,10 @@
@@ -166,32 +166,23 @@ index 36c1e55..c6d78a0 100644
  static void restack(struct scene *scene, bool inplace);
  static void draw_objects_above(struct scene *scene);
  static void draw_vertex_list(struct scene_shader *shader, size_t num_vertices);
-@@ -387,16 +391,21 @@ on_gl_frame(struct wl_listener *listener, void *data) {
+@@ -375,9 +379,14 @@ on_gl_frame(struct wl_listener *listener, void *data) {
      bool content = should_draw_frame(scene);
      bool views_ready;
      bool views = floating_views(scene, &views_ready);
 +    bool cursor = cursor_wanted(scene);
  
-     // Drawn into the game buffer, which needs no blank frames afterwards. Never throttled, since
-     // every game frame has to carry the scene.
--    if ((content || views) && views_ready && draw_inplace(scene)) {
--        restack(scene, true);
+     // Drawn into the game buffer. Never throttled, since every game frame has to carry the scene.
+-    bool inplace = (content || views) && views_ready && draw_inplace(scene);
 +    scene->cursor.drawn = false;
 +    bool inplace = (content || views || cursor) && views_ready && draw_inplace(scene);
 +
 +    // Hide the host's cursor only while waywall draws its own, so there is always exactly one.
 +    server_cursor_set_drawn(scene->ui->server->cursor, scene->cursor.drawn);
-+    restack(scene, inplace);
-+    if (inplace) {
-         server_gl_unmap(scene->gl);
-         scene->skipped_frames = 2;
-         return;
-     }
--    restack(scene, false);
+     restack(scene, inplace);
  
-     if (!content && scene->skipped_frames >= 2) {
-         // A blank surface still sits above the game, so the host would keep blending it.
-@@ -760,6 +769,84 @@ draw_views(struct scene *scene) {
+     // Committing this surface at another time than the game tends to break VRR, and the host has to
+@@ -748,6 +757,84 @@ draw_views(struct scene *scene) {
      glUseProgram(0);
  }
  
@@ -276,7 +267,7 @@ index 36c1e55..c6d78a0 100644
  static void
  src_add(struct wl_array *srcs, const struct box *src) {
      struct box *slot = wl_array_add(srcs, sizeof(*slot));
-@@ -804,6 +891,7 @@ draw_inplace(struct scene *scene) {
+@@ -792,6 +879,7 @@ draw_inplace(struct scene *scene) {
  
              draw_objects_above(scene);
              draw_views(scene);
@@ -284,7 +275,7 @@ index 36c1e55..c6d78a0 100644
              server_gl_inplace_end(scene->gl);
          }
      }
-@@ -951,6 +1039,7 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
+@@ -939,6 +1027,7 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
  
      scene->gl = gl;
      scene->ui = ui;
@@ -292,7 +283,7 @@ index 36c1e55..c6d78a0 100644
  
      // Initialize OpenGL resources.
      server_gl_with(scene->gl, false) {
-@@ -1053,6 +1142,7 @@ scene_destroy(struct scene *scene) {
+@@ -1041,6 +1130,7 @@ scene_destroy(struct scene *scene) {
          glDeleteBuffers(3, (GLuint[]){scene->buffers.debug, scene->buffers.stencil_rect,
                                        scene->buffers.rect});
          glDeleteTextures(1, &scene->buffers.font_tex);
@@ -438,10 +429,10 @@ index 96b19e3..a7fb15a 100644
      WW_DEBUG(pointer.active, false);
  }
 diff --git a/waywall/wrap.c b/waywall/wrap.c
-index d6bb95a..7d10b0d 100644
+index 92f3b47..c3d2a22 100644
 --- a/waywall/wrap.c
 +++ b/waywall/wrap.c
-@@ -662,6 +662,7 @@ wrap_set_config(struct wrap *wrap, struct config *cfg) {
+@@ -658,6 +658,7 @@ wrap_set_config(struct wrap *wrap, struct config *cfg) {
      config_vm_set_wrap(cfg->vm, wrap);
  
      wrap->cfg = cfg;

@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sun, 13 Dec 2026 17:35:20 -0800
+Subject: [PATCH 02/16] scene: unmap the overlay surface while there is nothing
+ to draw
+
+An attached but fully transparent overlay still sits above the game, so the host compositor has to blend it. Detach its buffer instead, which lets the game be scanned out directly. This replaces the two blank frames, since the host redraws what was under a surface when it is unmapped. Not tested on Hyprland, which they worked around. The surface also starts out unmapped, so drop the blank frame at startup.
+
+Check for content before making the GL context current, since every idle game frame otherwise costs two eglMakeCurrent calls (~30 us on NVIDIA). The pending frame callback is dropped too, since the host may hold it until the surface is visible again.
+---
+ include/scene.h     |  2 --
+ include/server/gl.h |  3 +++
+ waywall/scene.c     | 28 +++++++++-------------------
+ waywall/server/gl.c | 25 +++++++++++++++++++------
+ 4 files changed, 31 insertions(+), 27 deletions(-)
+
+diff --git a/include/scene.h b/include/scene.h
+index 2094e76..6894bfd 100644
+--- a/include/scene.h
++++ b/include/scene.h
+@@ -45,8 +45,6 @@ struct scene {
+         struct wl_list unsorted_text;    // scene_object.link
+     } objects;
+ 
+-    int skipped_frames;
+-
+     struct wl_listener on_gl_frame;
+ };
+ 
+diff --git a/include/server/gl.h b/include/server/gl.h
+index 9d16e0a..ca99453 100644
+--- a/include/server/gl.h
++++ b/include/server/gl.h
+@@ -44,6 +44,7 @@ struct server_gl {
+ 
+         struct wl_callback *frame_callback;
+         uint32_t swaps_since_frame_cb;
++        bool mapped; // has a buffer attached, see server_gl_unmap
+     } surface;
+ 
+     struct {
+@@ -77,6 +78,8 @@ GLuint server_gl_get_capture(struct server_gl *gl);
+ void server_gl_get_capture_size(struct server_gl *gl, int32_t *width, int32_t *height);
+ void server_gl_set_capture(struct server_gl *gl, struct server_surface *surface);
+ void server_gl_swap_buffers(struct server_gl *gl);
++// Hides waywall's surface so the host can scan the game out directly. The next swap shows it.
++void server_gl_unmap(struct server_gl *gl);
+ 
+ void server_gl_shader_destroy(struct server_gl_shader *shader);
+ void server_gl_shader_use(struct server_gl_shader *shader);
+diff --git a/waywall/scene.c b/waywall/scene.c
+index c48ed43..1db786b 100644
+--- a/waywall/scene.c
++++ b/waywall/scene.c
+@@ -95,6 +95,7 @@ static void object_sort(struct scene *scene, struct scene_object *object);
+ static void draw_debug_text(struct scene *scene);
+ static void draw_frame(struct scene *scene);
+ static void draw_vertex_list(struct scene_shader *shader, size_t num_vertices);
++static inline bool should_draw_frame(struct scene *scene);
+ static void rect_build(struct vtx_shader out[static 6], const struct box *src,
+                        const struct box *dst, const float src_rgba[static 4],
+                        const float dst_rgba[static 4]);
+@@ -301,6 +302,14 @@ static void
+ on_gl_frame(struct wl_listener *listener, void *data) {
+     struct scene *scene = wl_container_of(listener, scene, on_gl_frame);
+ 
++    // Committing this surface at another time than the game tends to break VRR, and the host has to
++    // blend it even when it is blank. With nothing to draw, take it off the screen instead. Checked
++    // before entering the GL context, which costs two eglMakeCurrent calls.
++    if (!should_draw_frame(scene)) {
++        server_gl_unmap(scene->gl);
++        return;
++    }
++
+     server_gl_with(scene->gl, true) {
+         draw_frame(scene);
+     }
+@@ -498,25 +507,6 @@ draw_frame(struct scene *scene) {
+ 
+     glViewport(0, 0, scene->ui->render_width, scene->ui->render_height);
+ 
+-    if (!should_draw_frame(scene)) {
+-        // TODO: Scene rendering could potentially be synchronized with the game subsurface (or
+-        // waywall could implement basic compositing) to avoid the need for this. Committing the
+-        // scene subsurface and game subsurface at separate times tends to break VRR, so not
+-        // committing new blank frames to the scene subsurface when there is nothing to draw is an
+-        // easy workaround to get VRR to work most of the time.
+-        //
+-        // HACK: It should only be necessary to draw and commit one blank frame before pausing the
+-        // drawing of new frames. However, in some unknown circumstances, Hyprland seems to never
+-        // render the last blank frame that gets committed, leaving the last drawn frame of the
+-        // scene visible. Rendering two blank frames appears to solve the issue.
+-        scene->skipped_frames++;
+-        if (scene->skipped_frames > 2) {
+-            return;
+-        }
+-    } else {
+-        scene->skipped_frames = 0;
+-    }
+-
+     draw_stencil(scene);
+     glStencilFunc(GL_NOTEQUAL, 1, 0xFF);
+     glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+diff --git a/waywall/server/gl.c b/waywall/server/gl.c
+index 6398a23..cc38f83 100644
+--- a/waywall/server/gl.c
++++ b/waywall/server/gl.c
+@@ -623,12 +623,6 @@ server_gl_create(struct server *server) {
+         goto fail_egl_surface;
+     }
+ 
+-    server_gl_with(gl, true) {
+-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+-        glClearColor(0, 0, 0, 0);
+-        server_gl_swap_buffers(gl);
+-    }
+-
+     gl->on_ui_resize.notify = on_ui_resize;
+     wl_signal_add(&server->ui->events.resize, &gl->on_ui_resize);
+ 
+@@ -797,6 +791,25 @@ server_gl_swap_buffers(struct server_gl *gl) {
+ 
+     eglSwapInterval(gl->egl.display, 0);
+     eglSwapBuffers(gl->egl.display, gl->surface.egl);
++    gl->surface.mapped = true;
++}
++
++void
++server_gl_unmap(struct server_gl *gl) {
++    if (!gl->surface.mapped) {
++        return;
++    }
++    gl->surface.mapped = false;
++
++    wl_surface_attach(gl->surface.remote, nullptr, 0, 0);
++    wl_surface_commit(gl->surface.remote);
++
++    // The host may keep the pending frame callback until the surface is visible again.
++    if (gl->surface.frame_callback) {
++        wl_callback_destroy(gl->surface.frame_callback);
++        gl->surface.frame_callback = nullptr;
++    }
++    gl->surface.swaps_since_frame_cb = 0;
+ }
+ 
+ void

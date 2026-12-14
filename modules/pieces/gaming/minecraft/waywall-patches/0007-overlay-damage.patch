@@ -1,25 +1,25 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Sat, 5 Dec 2026 18:55:22 -0800
-Subject: [PATCH 06/16] scene: tell the host which parts of the surface changed
+Subject: [PATCH 07/17] scene: tell the host which parts of the surface changed
 
 waywall swapped its full-window surface without damage, so the host recomposited the whole output for every frame, even though mirrors, images and text cover a small part of it. Swap with damage covering what was drawn this frame and the last one.
 
 The buffer is still drawn in full, so no buffer age tracking is needed. Assumes vertex shaders keep vertices inside each object's destination box, as the default one does.
 ---
  include/scene.h     |  6 ++++
- include/server/gl.h |  6 ++--
+ include/server/gl.h |  8 +++--
  waywall/scene.c     | 88 +++++++++++++++++++++++++++++++++++++++++----
- waywall/server/gl.c | 41 +++++++++++++++++++--
- 4 files changed, 129 insertions(+), 12 deletions(-)
+ waywall/server/gl.c | 40 +++++++++++++++++++--
+ 4 files changed, 130 insertions(+), 12 deletions(-)
 
 diff --git a/include/scene.h b/include/scene.h
-index 2094e76..a85dc29 100644
+index 6894bfd..5f1d991 100644
 --- a/include/scene.h
 +++ b/include/scene.h
-@@ -47,6 +47,12 @@ struct scene {
- 
-     int skipped_frames;
+@@ -45,6 +45,12 @@ struct scene {
+         struct wl_list unsorted_text;    // scene_object.link
+     } objects;
  
 +    // Areas drawn this frame and last frame, so the host only recomposites what changed.
 +    struct {
@@ -31,7 +31,7 @@ index 2094e76..a85dc29 100644
  };
  
 diff --git a/include/server/gl.h b/include/server/gl.h
-index 5ef6aef..679b113 100644
+index 099e84d..2d06289 100644
 --- a/include/server/gl.h
 +++ b/include/server/gl.h
 @@ -28,7 +28,8 @@ struct server_gl {
@@ -44,25 +44,28 @@ index 5ef6aef..679b113 100644
  
          EGLDisplay display;
          EGLConfig config;
-@@ -46,6 +47,7 @@ struct server_gl {
+@@ -45,8 +46,9 @@ struct server_gl {
+ 
          struct wl_callback *frame_callback;
          uint32_t swaps_since_frame_cb;
+-        bool mapped; // has a buffer attached, see server_gl_unmap
++        bool mapped;             // has a buffer attached, see server_gl_unmap
          uint32_t frames_skipped; // since the last drawn frame, see server_gl_should_draw
-+        bool full_damage;        // a frame was drawn but not swapped
++        bool full_damage;        // the host missed a frame or the surface was unmapped
      } surface;
  
      struct {
-@@ -84,7 +86,7 @@ GLuint server_gl_get_capture(struct server_gl *gl);
+@@ -85,7 +87,7 @@ GLuint server_gl_get_capture(struct server_gl *gl);
  void server_gl_get_capture_size(struct server_gl *gl, int32_t *width, int32_t *height);
  void server_gl_set_capture(struct server_gl *gl, struct server_surface *surface);
  bool server_gl_should_draw(struct server_gl *gl);
 -void server_gl_swap_buffers(struct server_gl *gl);
 +void server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size_t count);
+ // Hides waywall's surface so the host can scan the game out directly. The next swap shows it.
+ void server_gl_unmap(struct server_gl *gl);
  
- void server_gl_shader_destroy(struct server_gl_shader *shader);
- void server_gl_shader_use(struct server_gl_shader *shader);
 diff --git a/waywall/scene.c b/waywall/scene.c
-index 66df2f9..9c3cd7c 100644
+index 0139024..514ed6d 100644
 --- a/waywall/scene.c
 +++ b/waywall/scene.c
 @@ -49,6 +49,10 @@ struct scene_object {
@@ -159,7 +162,7 @@ index 66df2f9..9c3cd7c 100644
  
          x += FONT_CHAR_WIDTH * options->size_multiplier;
      }
-@@ -365,6 +427,8 @@ object_release(struct scene_object *object) {
+@@ -355,6 +417,8 @@ object_release(struct scene_object *object) {
  
  static void
  object_render(struct scene_object *object) {
@@ -168,7 +171,7 @@ index 66df2f9..9c3cd7c 100644
      switch (object->type) {
      case SCENE_OBJECT_IMAGE:
          image_render(object);
-@@ -489,10 +553,13 @@ draw_debug_text(struct scene *scene) {
+@@ -479,10 +543,13 @@ draw_debug_text(struct scene *scene) {
      glUniform2f(scene->shaders.data[0].shader_u_src_size, ATLAS_WIDTH, ATLAS_HEIGHT);
  
      const char *str = util_debug_str();
@@ -183,7 +186,7 @@ index 66df2f9..9c3cd7c 100644
  
      gl_using_buffer(GL_ARRAY_BUFFER, scene->buffers.debug) {
          gl_using_texture(GL_TEXTURE_2D, scene->buffers.font_tex) {
-@@ -537,13 +604,13 @@ draw_frame(struct scene *scene) {
+@@ -527,13 +594,13 @@ draw_frame(struct scene *scene) {
      glDisable(GL_STENCIL_TEST);
  
      wl_list_for_each (object, &scene->objects.unsorted_mirrors, link) {
@@ -200,7 +203,7 @@ index 66df2f9..9c3cd7c 100644
      }
      wl_list_for_each (object, &scene->objects.sorted, link) {
          if (object->depth >= 0) {
-@@ -556,7 +623,7 @@ draw_frame(struct scene *scene) {
+@@ -546,7 +613,7 @@ draw_frame(struct scene *scene) {
      }
  
      glUseProgram(0);
@@ -209,7 +212,7 @@ index 66df2f9..9c3cd7c 100644
  }
  
  static void
-@@ -770,6 +837,9 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
+@@ -760,6 +827,9 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
      wl_list_init(&scene->objects.unsorted_mirrors);
      wl_list_init(&scene->objects.unsorted_text);
  
@@ -219,7 +222,7 @@ index 66df2f9..9c3cd7c 100644
      return scene;
  
  fail_compile_texture_copy:
-@@ -798,6 +868,8 @@ scene_destroy(struct scene *scene) {
+@@ -788,6 +858,8 @@ scene_destroy(struct scene *scene) {
  
      wl_list_remove(&scene->on_gl_frame.link);
  
@@ -228,7 +231,7 @@ index 66df2f9..9c3cd7c 100644
      free(scene);
  }
  
-@@ -820,6 +892,7 @@ scene_add_image(struct scene *scene, const struct scene_image_options *options,
+@@ -810,6 +882,7 @@ scene_add_image(struct scene *scene, const struct scene_image_options *options,
      image_build(image, scene, options, image->width, image->height);
  
      image->object.depth = options->depth;
@@ -236,7 +239,7 @@ index 66df2f9..9c3cd7c 100644
      object_add(scene, (struct scene_object *)image, SCENE_OBJECT_IMAGE);
  
      return image;
-@@ -839,6 +912,7 @@ scene_add_mirror(struct scene *scene, const struct scene_mirror_options *options
+@@ -829,6 +902,7 @@ scene_add_mirror(struct scene *scene, const struct scene_mirror_options *options
      mirror_build(mirror, options, scene);
  
      mirror->object.depth = options->depth;
@@ -244,7 +247,7 @@ index 66df2f9..9c3cd7c 100644
      object_add(scene, (struct scene_object *)mirror, SCENE_OBJECT_MIRROR);
  
      return mirror;
-@@ -859,7 +933,7 @@ scene_add_text(struct scene *scene, const char *data, const struct scene_text_op
+@@ -849,7 +923,7 @@ scene_add_text(struct scene *scene, const char *data, const struct scene_text_op
          glGenBuffers(1, &text->vbo);
          ww_assert(text->vbo);
  
@@ -254,7 +257,7 @@ index 66df2f9..9c3cd7c 100644
  
      text->object.depth = options->depth;
 diff --git a/waywall/server/gl.c b/waywall/server/gl.c
-index 6c05e45..553c888 100644
+index 83aa068..740e48b 100644
 --- a/waywall/server/gl.c
 +++ b/waywall/server/gl.c
 @@ -622,6 +622,13 @@ server_gl_create(struct server *server) {
@@ -271,16 +274,7 @@ index 6c05e45..553c888 100644
  
      // Choose a configuration and create an EGL context.
      EGLint n = 0;
-@@ -684,7 +691,7 @@ server_gl_create(struct server *server) {
-     server_gl_with(gl, true) {
-         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-         glClearColor(0, 0, 0, 0);
--        server_gl_swap_buffers(gl);
-+        server_gl_swap_buffers(gl, nullptr, 0);
-     }
- 
-     gl->on_ui_resize.notify = on_ui_resize;
-@@ -861,8 +868,30 @@ server_gl_should_draw(struct server_gl *gl) {
+@@ -855,8 +862,30 @@ server_gl_should_draw(struct server_gl *gl) {
      return true;
  }
  
@@ -312,7 +306,7 @@ index 6c05e45..553c888 100644
      if (gl->capture.read && gl->capture.explicit_sync) {
          server_drm_syncobj_read_end(gl->server->drm_syncobj, gl->capture.surface,
                                      capture_read_fence(gl));
-@@ -878,11 +907,17 @@ server_gl_swap_buffers(struct server_gl *gl) {
+@@ -872,11 +901,17 @@ server_gl_swap_buffers(struct server_gl *gl) {
          wl_callback_add_listener(gl->surface.frame_callback, &frame_callback_listener, gl);
      }
      if (gl->surface.swaps_since_frame_cb > 64) {
@@ -328,6 +322,14 @@ index 6c05e45..553c888 100644
      eglSwapInterval(gl->egl.display, 0);
 -    eglSwapBuffers(gl->egl.display, gl->surface.egl);
 +    swap_with_damage(gl, damage, count);
+     gl->surface.mapped = true;
+ }
+ 
+@@ -896,6 +931,7 @@ server_gl_unmap(struct server_gl *gl) {
+         gl->surface.frame_callback = nullptr;
+     }
+     gl->surface.swaps_since_frame_cb = 0;
++    gl->surface.full_damage = true;
  }
  
  void

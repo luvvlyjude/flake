@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Sat, 5 Dec 2026 20:01:47 -0800
-Subject: [PATCH 09/16] scene: draw into the game buffer when it fills the
+Subject: [PATCH 09/17] scene: draw into the game buffer when it fills the
  window
 
 Any visible overlay stops the host from scanning the game out directly. When the buffer being committed is exactly the window size, draw the scene into it through an FBO and leave the overlay unmapped.
@@ -12,18 +12,18 @@ Any visible overlay stops the host from scanning the game out directly. When the
 - Only the buffer being committed is drawn into; the host has not seen it yet, while older buffers may be on screen.
 ---
  include/scene.h                       |   2 +
- include/server/gl.h                   |  22 ++-
+ include/server/gl.h                   |  21 ++-
  include/server/wp_linux_drm_syncobj.h |  15 ++
- waywall/scene.c                       | 104 ++++++++++--
- waywall/server/gl.c                   | 222 +++++++++++++++++++++++++-
+ waywall/scene.c                       | 100 ++++++++++--
+ waywall/server/gl.c                   | 216 +++++++++++++++++++++++++-
  waywall/server/wp_linux_drm_syncobj.c | 118 ++++++++++++--
- 6 files changed, 451 insertions(+), 32 deletions(-)
+ 6 files changed, 441 insertions(+), 31 deletions(-)
 
 diff --git a/include/scene.h b/include/scene.h
-index a85dc29..e8b1845 100644
+index 5f1d991..7ede067 100644
 --- a/include/scene.h
 +++ b/include/scene.h
-@@ -53,6 +53,8 @@ struct scene {
+@@ -51,6 +51,8 @@ struct scene {
          int32_t width, height;             // render size of the last frame
      } damage;
  
@@ -33,18 +33,10 @@ index a85dc29..e8b1845 100644
  };
  
 diff --git a/include/server/gl.h b/include/server/gl.h
-index c8bd227..a491726 100644
+index 2d06289..a766602 100644
 --- a/include/server/gl.h
 +++ b/include/server/gl.h
-@@ -48,6 +48,7 @@ struct server_gl {
-         uint32_t swaps_since_frame_cb;
-         uint32_t frames_skipped; // since the last drawn frame, see server_gl_should_draw
-         bool full_damage;        // a frame was drawn but not swapped
-+        bool mapped;             // has a buffer attached, see server_gl_unmap
-     } surface;
- 
-     struct {
-@@ -58,9 +59,16 @@ struct server_gl {
+@@ -59,9 +59,16 @@ struct server_gl {
          bool picked;        // current was chosen for this frame
          bool read;          // current was read this frame
          bool explicit_sync; // current is kept from the game until waywall's reads are done
@@ -62,7 +54,7 @@ index c8bd227..a491726 100644
      struct wl_listener on_surface_commit;
      struct wl_listener on_surface_destroy;
      struct wl_listener on_ui_resize;
-@@ -73,6 +81,10 @@ struct server_gl {
+@@ -74,6 +81,10 @@ struct server_gl {
  struct server_gl_shader {
      GLuint vert, frag;
      GLuint program;
@@ -73,7 +65,7 @@ index c8bd227..a491726 100644
  };
  
  struct server_gl *server_gl_create(struct server *server);
-@@ -90,5 +102,13 @@ void server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size
+@@ -91,5 +102,13 @@ void server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size
  // Hides waywall's surface so the host can scan the game out directly. The next swap shows it.
  void server_gl_unmap(struct server_gl *gl);
  
@@ -125,7 +117,7 @@ index 55e3d84..99cba1d 100644
 +bool server_drm_syncobj_set_acquire_fence(struct server_drm_syncobj_manager *manager,
 +                                          struct server_surface *surface, int sync_file);
 diff --git a/waywall/scene.c b/waywall/scene.c
-index 53c48c6..f7e5464 100644
+index 514ed6d..b99ead6 100644
 --- a/waywall/scene.c
 +++ b/waywall/scene.c
 @@ -73,6 +73,7 @@ struct scene_mirror {
@@ -153,30 +145,25 @@ index 53c48c6..f7e5464 100644
      rect_build(vertices, &options->src, &options->dst, options->src_rgba, mirror->dst_rgba);
  
      server_gl_with(scene->gl, false) {
-@@ -377,12 +381,18 @@ on_gl_frame(struct wl_listener *listener, void *data) {
-     //
-     // Checked before entering the GL context, which costs two eglMakeCurrent calls.
-     bool content = should_draw_frame(scene);
+@@ -364,10 +368,14 @@ static void
+ on_gl_frame(struct wl_listener *listener, void *data) {
+     struct scene *scene = wl_container_of(listener, scene, on_gl_frame);
+ 
++    // Drawn into the game buffer. Never throttled, since every game frame has to carry the scene.
++    bool content = should_draw_frame(scene);
++    bool inplace = content && draw_inplace(scene);
 +
-+    // Drawn into the game buffer, which needs no blank frames afterwards. Never throttled, since
-+    // every game frame has to carry the scene.
-+    if (content && draw_inplace(scene)) {
-+        server_gl_unmap(scene->gl);
-+        scene->skipped_frames = 2;
-+        return;
-+    }
-+
-     if (!content && scene->skipped_frames >= 2) {
-         // A blank surface still sits above the game, so the host would keep blending it.
--        if (scene->skipped_frames == 2) {
--            server_gl_unmap(scene->gl);
--            scene->skipped_frames++;
--        }
-+        server_gl_unmap(scene->gl);
+     // Committing this surface at another time than the game tends to break VRR, and the host has to
+-    // blend it even when it is blank. With nothing to draw, take it off the screen instead. Checked
+-    // before entering the GL context, which costs two eglMakeCurrent calls.
+-    if (!should_draw_frame(scene)) {
++    // blend it even when it is blank. With nothing to draw on it, take it off the screen instead.
++    // Checked before entering the GL context, which costs two eglMakeCurrent calls.
++    if (!content || inplace) {
+         server_gl_unmap(scene->gl);
          return;
      }
- 
-@@ -581,6 +591,33 @@ should_draw_frame(struct scene *scene) {
+@@ -566,6 +574,33 @@ should_draw_frame(struct scene *scene) {
             wl_list_length(&scene->objects.unsorted_images);
  }
  
@@ -210,7 +197,7 @@ index 53c48c6..f7e5464 100644
  static void
  draw_frame(struct scene *scene) {
      // The OpenGL context must be current.
-@@ -608,27 +645,60 @@ draw_frame(struct scene *scene) {
+@@ -593,27 +628,60 @@ draw_frame(struct scene *scene) {
      }
      glDisable(GL_STENCIL_TEST);
  
@@ -283,7 +270,7 @@ index 53c48c6..f7e5464 100644
  }
  
  static void
-@@ -843,6 +913,7 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
+@@ -828,6 +896,7 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
      wl_list_init(&scene->objects.unsorted_text);
  
      wl_array_init(&scene->damage.current);
@@ -291,7 +278,7 @@ index 53c48c6..f7e5464 100644
      wl_array_init(&scene->damage.previous);
  
      return scene;
-@@ -874,6 +945,7 @@ scene_destroy(struct scene *scene) {
+@@ -859,6 +928,7 @@ scene_destroy(struct scene *scene) {
      wl_list_remove(&scene->on_gl_frame.link);
  
      wl_array_release(&scene->damage.current);
@@ -300,7 +287,7 @@ index 53c48c6..f7e5464 100644
      free(scene);
  }
 diff --git a/waywall/server/gl.c b/waywall/server/gl.c
-index 9302d75..df83c7e 100644
+index 740e48b..38a22e3 100644
 --- a/waywall/server/gl.c
 +++ b/waywall/server/gl.c
 @@ -16,6 +16,8 @@
@@ -341,7 +328,7 @@ index 9302d75..df83c7e 100644
      glDeleteTextures(1, &gl_buffer->texture);
      gl_buffer->gl->egl.DestroyImageKHR(gl_buffer->gl->egl.display, gl_buffer->image);
  
-@@ -749,6 +757,9 @@ server_gl_destroy(struct server_gl *gl) {
+@@ -743,6 +751,9 @@ server_gl_destroy(struct server_gl *gl) {
      wl_list_for_each_safe (gl_buffer, gl_buffer_tmp, &gl->capture.buffers, link) {
          gl_buffer_destroy(gl_buffer);
      }
@@ -351,7 +338,7 @@ index 9302d75..df83c7e 100644
  
      // Destroy surface resources.
      wl_list_remove(&gl->on_ui_resize.link);
-@@ -788,13 +799,44 @@ server_gl_exit(struct server_gl *gl) {
+@@ -782,13 +793,44 @@ server_gl_exit(struct server_gl *gl) {
      }
  }
  
@@ -397,7 +384,7 @@ index 9302d75..df83c7e 100644
          goto fail_vert;
      }
      if (!compile_shader(&shader->frag, GL_FRAGMENT_SHADER, frag)) {
-@@ -804,6 +846,14 @@ server_gl_compile(struct server_gl *gl, const char *vert, const char *frag) {
+@@ -798,6 +840,14 @@ server_gl_compile(struct server_gl *gl, const char *vert, const char *frag) {
          goto fail_link;
      }
  
@@ -412,7 +399,7 @@ index 9302d75..df83c7e 100644
      return shader;
  
  fail_link:
-@@ -820,6 +870,11 @@ fail_vert:
+@@ -814,6 +864,11 @@ fail_vert:
  
  GLuint
  server_gl_get_capture(struct server_gl *gl) {
@@ -424,7 +411,7 @@ index 9302d75..df83c7e 100644
      if (!gl->capture.picked && gl->capture.surface) {
          gl->capture.picked = true;
  
-@@ -840,6 +895,150 @@ server_gl_get_capture_size(struct server_gl *gl, int32_t *width, int32_t *height
+@@ -834,6 +889,150 @@ server_gl_get_capture_size(struct server_gl *gl, int32_t *width, int32_t *height
      server_buffer_get_size(gl->capture.current->parent, width, height);
  }
  
@@ -575,19 +562,7 @@ index 9302d75..df83c7e 100644
  void
  server_gl_set_capture(struct server_gl *gl, struct server_surface *surface) {
      if (gl->capture.surface) {
-@@ -870,6 +1069,11 @@ server_gl_should_draw(struct server_gl *gl) {
- 
- void
- server_gl_unmap(struct server_gl *gl) {
-+    if (!gl->surface.mapped) {
-+        return;
-+    }
-+    gl->surface.mapped = false;
-+
-     wl_surface_attach(gl->surface.remote, nullptr, 0, 0);
-     wl_surface_commit(gl->surface.remote);
- 
-@@ -909,7 +1113,7 @@ void
+@@ -888,7 +1087,7 @@ void
  server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size_t count) {
      if (gl->capture.read && gl->capture.explicit_sync) {
          server_drm_syncobj_read_end(gl->server->drm_syncobj, gl->capture.surface,
@@ -596,15 +571,7 @@ index 9302d75..df83c7e 100644
      }
  
      // HACK: NVIDIA bug workaround. Check git blame for details.
-@@ -933,6 +1137,7 @@ server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size_t co
- 
-     eglSwapInterval(gl->egl.display, 0);
-     swap_with_damage(gl, damage, count);
-+    gl->surface.mapped = true;
- }
- 
- void
-@@ -951,4 +1156,15 @@ server_gl_shader_use(struct server_gl_shader *shader) {
+@@ -950,4 +1149,15 @@ server_gl_shader_use(struct server_gl_shader *shader) {
      // The OpenGL context must be current.
  
      glUseProgram(shader->program);

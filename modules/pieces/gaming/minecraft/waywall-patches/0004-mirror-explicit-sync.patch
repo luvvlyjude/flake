@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Sat, 5 Dec 2026 17:50:19 -0800
-Subject: [PATCH 02/16] gl: read mirrors from finished game buffers without
+Subject: [PATCH 04/17] gl: read mirrors from finished game buffers without
  racing the game
 
 Mirrors sampled the game's buffers with no synchronization, so on NVIDIA (no implicit sync) they could read a frame that wasn't finished, or one the game was already drawing over after the host released it.
@@ -24,7 +24,7 @@ Without explicit sync, mirrors read the previous commit's buffer as before.
  create mode 100644 waywall/util/syncobj.c
 
 diff --git a/include/server/gl.h b/include/server/gl.h
-index 9d16e0a..11a61ac 100644
+index ca99453..83437c2 100644
 --- a/include/server/gl.h
 +++ b/include/server/gl.h
 @@ -28,6 +28,7 @@ struct server_gl {
@@ -35,7 +35,7 @@ index 9d16e0a..11a61ac 100644
  
          EGLDisplay display;
          EGLConfig config;
-@@ -50,6 +51,11 @@ struct server_gl {
+@@ -51,6 +52,11 @@ struct server_gl {
          struct server_surface *surface;
          struct wl_list buffers; // gl_buffer.link
          struct gl_buffer *current;
@@ -149,7 +149,7 @@ index ab53b8f..caaf2d6 100644
    'util/sysinfo.c',
    'util/zip.c',
 diff --git a/waywall/server/gl.c b/waywall/server/gl.c
-index 6398a23..df90990 100644
+index cc38f83..e51ed16 100644
 --- a/waywall/server/gl.c
 +++ b/waywall/server/gl.c
 @@ -7,6 +7,7 @@
@@ -314,7 +314,7 @@ index 6398a23..df90990 100644
  
      // Choose a configuration and create an EGL context.
      EGLint n = 0;
-@@ -672,6 +729,9 @@ server_gl_destroy(struct server_gl *gl) {
+@@ -666,6 +723,9 @@ server_gl_destroy(struct server_gl *gl) {
      eglMakeCurrent(gl->egl.display, EGL_NO_SURFACE, EGL_NO_SURFACE, gl->egl.ctx);
  
      // Destroy capture resources.
@@ -324,7 +324,7 @@ index 6398a23..df90990 100644
      if (gl->capture.surface) {
          wl_list_remove(&gl->on_surface_commit.link);
          wl_list_remove(&gl->on_surface_destroy.link);
-@@ -752,10 +812,17 @@ fail_vert:
+@@ -746,10 +806,17 @@ fail_vert:
  
  GLuint
  server_gl_get_capture(struct server_gl *gl) {
@@ -342,7 +342,7 @@ index 6398a23..df90990 100644
      return gl->capture.current->texture;
  }
  
-@@ -782,6 +849,11 @@ server_gl_set_capture(struct server_gl *gl, struct server_surface *surface) {
+@@ -776,6 +843,11 @@ server_gl_set_capture(struct server_gl *gl, struct server_surface *surface) {
  
  void
  server_gl_swap_buffers(struct server_gl *gl) {

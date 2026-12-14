@@ -1,0 +1,262 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draft <draft@localhost>
+Date: Sun, 13 Dec 2026 17:52:58 -0800
+Subject: [PATCH 16/17] scene: hold mirrors until the game has resized
+
+Changing the resolution and swapping mirrors take effect in waywall at once, but the game needs a few frames to follow. Meanwhile the new mirrors read the old frame, where their sources are somewhere else or outside it, and then nothing until a frame of the new size has finished rendering. The throttle keeps either on screen for at least a refresh, so switching quickly flashed.
+
+Keep the overlay's last frame until mirrors can read a frame of the new size, and leave mirrors out when drawing into a game frame of the old one. Give up 64 frames after the last change in case the game never takes the size. Choose the buffer to read once per game frame, so it can't change size between the check and the draw.
+---
+ include/scene.h     |  4 +++
+ include/server/gl.h |  6 ++--
+ waywall/scene.c     | 69 +++++++++++++++++++++++++++++++++++++++++++++
+ waywall/server/gl.c | 39 ++++++++++++++++++-------
+ 4 files changed, 106 insertions(+), 12 deletions(-)
+
+diff --git a/include/scene.h b/include/scene.h
+index fc9f417..9b2a27f 100644
+--- a/include/scene.h
++++ b/include/scene.h
+@@ -82,6 +82,10 @@ struct scene {
+ 
+     struct wl_array inplace_srcs; // struct box, mirror sources, reused by draw_inplace
+ 
++    // The game has yet to send a frame of the size waywall last asked for, see game_resizing.
++    bool resizing;
++    uint32_t resizing_frames, resizing_width, resizing_height;
++
+     struct wl_listener on_gl_frame;
+ };
+ 
+diff --git a/include/server/gl.h b/include/server/gl.h
+index fcf323f..f61d013 100644
+--- a/include/server/gl.h
++++ b/include/server/gl.h
+@@ -55,8 +55,8 @@ struct server_gl {
+         struct server_surface *surface;
+         struct wl_list buffers; // gl_buffer.link
+         struct gl_buffer *current;
+-
+-        bool picked;        // current was chosen for this frame
++        struct server_buffer *buffer; // what current is imported from, see capture_pick
++        bool picked;        // buffer was chosen for this frame
+         bool read;          // current was read this frame
+         bool explicit_sync; // current is kept from the game until waywall's reads are done
+         EGLSync read_sync;  // last fence for waywall's draws, kept alive until replaced
+@@ -101,6 +101,8 @@ struct server_gl_shader *server_gl_compile(struct server_gl *gl, const char *ver
+ GLuint server_gl_get_capture(struct server_gl *gl);
+ void server_gl_get_capture_size(struct server_gl *gl, int32_t *width, int32_t *height);
+ void server_gl_set_capture(struct server_gl *gl, struct server_surface *surface);
++// Whether mirrors can read a frame of the size the game is showing now.
++bool server_gl_capture_ready(struct server_gl *gl);
+ bool server_gl_should_draw(struct server_gl *gl);
+ void server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size_t count);
+ // Hides waywall's surface so the host can scan the game out directly. The next swap shows it.
+diff --git a/waywall/scene.c b/waywall/scene.c
+index e053b9e..92f0d2f 100644
+--- a/waywall/scene.c
++++ b/waywall/scene.c
+@@ -1,5 +1,6 @@
+ #include "scene.h"
+ #include "server/backend.h"
++#include "server/buffer.h"
+ #include "server/cursor.h"
+ #include "server/gl.h"
+ #include "server/server.h"
+@@ -23,6 +24,7 @@ static constexpr int PACKED_ATLAS_WIDTH = 2048;
+ static constexpr int PACKED_ATLAS_HEIGHT = 16;
+ static constexpr int ATLAS_WIDTH = 128;
+ static constexpr int ATLAS_HEIGHT = 256;
++static constexpr uint32_t MAX_RESIZING_FRAMES = 64;
+ static constexpr int FONT_CHAR_WIDTH = 8;
+ static constexpr int FONT_CHAR_HEIGHT = 16;
+ static constexpr int CHARS_PER_ROW = (ATLAS_WIDTH / FONT_CHAR_WIDTH);
+@@ -114,6 +116,8 @@ static void cursor_choose(struct scene *scene, bool wanted);
+ static uint64_t now_ns();
+ static uint64_t refresh_period_ns(struct scene *scene);
+ static int on_cursor_stall(void *data);
++static bool game_resizing(struct scene *scene);
++static bool has_mirrors(struct scene *scene);
+ static void restack(struct scene *scene, bool inplace);
+ static void draw_objects_above(struct scene *scene);
+ static void draw_vertex_list(struct scene_shader *shader, size_t num_vertices);
+@@ -214,6 +218,9 @@ mirror_render(struct scene_object *object) {
+ 
+     struct scene_mirror *mirror = scene_mirror_from_object(object);
+     struct scene *scene = mirror->parent;
++    if (scene->resizing) {
++        return;
++    }
+ 
+     GLuint capture_texture = server_gl_get_capture(scene->gl);
+     if (capture_texture == 0) {
+@@ -383,6 +390,7 @@ static void
+ on_gl_frame(struct wl_listener *listener, void *data) {
+     struct scene *scene = wl_container_of(listener, scene, on_gl_frame);
+ 
++    scene->resizing = game_resizing(scene);
+     bool content = should_draw_frame(scene);
+     bool views_ready;
+     bool views = floating_views(scene, &views_ready);
+@@ -409,6 +417,10 @@ on_gl_frame(struct wl_listener *listener, void *data) {
+     scene->cursor.was_drawn = scene->cursor.drawn;
+     restack(scene, inplace);
+ 
++    if (scene->resizing && !inplace) {
++        return; // keep the last mirrors on screen
++    }
++
+     // Committing this surface at another time than the game tends to break VRR, and the host has to
+     // blend it even when it is blank. With nothing to draw on it, take it off the screen instead.
+     // Checked before entering the GL context, which costs two eglMakeCurrent calls.
+@@ -421,6 +433,11 @@ on_gl_frame(struct wl_listener *listener, void *data) {
+         return;
+     }
+ 
++    // Keep the last frame on screen until the new mirrors have something to read.
++    if (has_mirrors(scene) && !server_gl_capture_ready(scene->gl)) {
++        return;
++    }
++
+     server_gl_with(scene->gl, true) {
+         draw_frame(scene);
+     }
+@@ -686,6 +703,58 @@ floating_views(struct scene *scene, bool *ready) {
+     return any;
+ }
+ 
++// Mirrors are swapped as soon as the resolution changes, but the game needs a few frames to follow.
++// Until then their sources are somewhere else in the frame, or outside it.
++static bool
++game_resizing(struct scene *scene) {
++    struct server_view *view;
++    wl_list_for_each (view, &scene->ui->views, link) {
++        if (view->surface != scene->gl->capture.surface) {
++            continue;
++        }
++        struct server_buffer *buffer = server_surface_next_buffer(view->surface);
++        if (!buffer) {
++            return false;
++        }
++
++        int32_t width, height;
++        server_buffer_get_size(buffer, &width, &height);
++        if (width == (int32_t)view->current.width && height == (int32_t)view->current.height) {
++            scene->resizing_frames = 0;
++            return false;
++        }
++
++        if (view->current.width != scene->resizing_width ||
++            view->current.height != scene->resizing_height) {
++            scene->resizing_width = view->current.width;
++            scene->resizing_height = view->current.height;
++            scene->resizing_frames = 0;
++        }
++
++        // Give up after a while, in case the game never takes this size.
++        if (scene->resizing_frames >= MAX_RESIZING_FRAMES) {
++            return false;
++        }
++        scene->resizing_frames++;
++        return true;
++    }
++    return false;
++}
++
++static bool
++has_mirrors(struct scene *scene) {
++    if (!wl_list_empty(&scene->objects.unsorted_mirrors)) {
++        return true;
++    }
++    struct scene_object *object;
++    wl_list_for_each (object, &scene->objects.sorted, link) {
++        if (object->type == SCENE_OBJECT_MIRROR) {
++            return true;
++        }
++    }
++    return false;
++}
++
+ // Orders the host's floating window subsurfaces, so the host only shows what waywall doesn't draw
+ // itself: below the game while drawing in place, above the overlay otherwise.
+ static void
+diff --git a/waywall/server/gl.c b/waywall/server/gl.c
+index f27bf1e..4b3cfcd 100644
+--- a/waywall/server/gl.c
++++ b/waywall/server/gl.c
+@@ -244,15 +244,19 @@ capture_import(struct server_gl *gl, struct server_buffer *buffer) {
+ 
+ static struct server_buffer *
+ capture_pick(struct server_gl *gl) {
+-    struct server_buffer *buffer;
+-    gl->capture.explicit_sync =
+-        server_drm_syncobj_read_begin(gl->server->drm_syncobj, gl->capture.surface, &buffer);
+-    if (gl->capture.explicit_sync) {
+-        return buffer;
++    // Once per game frame, so that what server_gl_capture_ready checked is what mirrors read.
++    if (gl->capture.picked || !gl->capture.surface) {
++        return gl->capture.buffer;
+     }
++    gl->capture.picked = true;
+ 
+-    // Without explicit sync, read the previous commit's buffer, which may still race the game.
+-    return gl->capture.surface->current.buffer;
++    gl->capture.explicit_sync = server_drm_syncobj_read_begin(
++        gl->server->drm_syncobj, gl->capture.surface, &gl->capture.buffer);
++    if (!gl->capture.explicit_sync) {
++        // Read the previous commit's buffer, which may still race the game.
++        gl->capture.buffer = gl->capture.surface->current.buffer;
++    }
++    return gl->capture.buffer;
+ }
+ 
+ // Returns a sync_file that signals once waywall's GL work so far is done, or -1 if it already is.
+@@ -292,6 +296,7 @@ on_surface_commit(struct wl_listener *listener, void *data) {
+     }
+ 
+     gl->capture.current = nullptr;
++    gl->capture.buffer = nullptr;
+     gl->capture.picked = false;
+     gl->capture.read = false;
+     wl_signal_emit_mutable(&gl->events.frame, nullptr);
+@@ -302,6 +307,7 @@ on_surface_destroy(struct wl_listener *listener, void *data) {
+     struct server_gl *gl = wl_container_of(listener, gl, on_surface_destroy);
+ 
+     gl->capture.current = nullptr;
++    gl->capture.buffer = nullptr;
+     gl->capture.picked = true;
+ }
+ 
+@@ -907,9 +913,7 @@ server_gl_get_capture(struct server_gl *gl) {
+         return gl->inplace.scratch;
+     }
+ 
+-    if (!gl->capture.picked && gl->capture.surface) {
+-        gl->capture.picked = true;
+-
++    if (!gl->capture.current) {
+         struct server_buffer *buffer = capture_pick(gl);
+         gl->capture.current = buffer ? capture_import(gl, buffer) : nullptr;
+     }
+@@ -1272,6 +1276,21 @@ server_gl_set_capture(struct server_gl *gl, struct server_surface *surface) {
+     wl_signal_add(&surface->events.destroy, &gl->on_surface_destroy);
+ }
+ 
++bool
++server_gl_capture_ready(struct server_gl *gl) {
++    struct server_surface *surface = gl->capture.surface;
++    struct server_buffer *next = surface ? server_surface_next_buffer(surface) : nullptr;
++    struct server_buffer *read = next ? capture_pick(gl) : nullptr;
++    if (!read) {
++        return false;
++    }
++
++    int32_t next_width, next_height, read_width, read_height;
++    server_buffer_get_size(next, &next_width, &next_height);
++    server_buffer_get_size(read, &read_width, &read_height);
++    return next_width == read_width && next_height == read_height;
++}
++
+ bool
+ server_gl_should_draw(struct server_gl *gl) {
+     // The host shows only the newest frame, so drawing another before the last one was shown is

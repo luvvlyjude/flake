@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Sat, 5 Dec 2026 21:17:00 -0800
-Subject: [PATCH 15/16] cursor: draw it where and when the host would
+Subject: [PATCH 15/17] cursor: draw it where and when the host would
 
 On unlock, the host warps the pointer to the hint, but its motion event comes later; assume the warp until then. When drawing, place the cursor with the host rounding and the hotspot sent to it, so handing the cursor between waywall and the host does not move it. Leave the cursor to the host when the frame is at a lower scale than the host, which would blur it.
 ---
@@ -10,7 +10,7 @@ On unlock, the host warps the pointer to the hint, but its motion event comes la
  2 files changed, 27 insertions(+), 3 deletions(-)
 
 diff --git a/waywall/scene.c b/waywall/scene.c
-index 14f8c82..6dd0a2d 100644
+index 8ae5a9e..e053b9e 100644
 --- a/waywall/scene.c
 +++ b/waywall/scene.c
 @@ -13,6 +13,7 @@
@@ -21,7 +21,7 @@ index 14f8c82..6dd0a2d 100644
  #include <spng.h>
  #include <time.h>
  #include <wayland-client-protocol.h>
-@@ -793,7 +794,11 @@ cursor_wanted(struct scene *scene) {
+@@ -781,7 +782,11 @@ cursor_wanted(struct scene *scene) {
      // With draw_cursor, waywall draws its cursor while drawing in place, whenever the game unlocks
      // the pointer (see server/cursor.c). Otherwise the host draws it.
      struct server *server = scene->ui->server;
@@ -34,7 +34,7 @@ index 14f8c82..6dd0a2d 100644
  }
  
  static bool
-@@ -973,9 +978,21 @@ draw_cursor(struct scene *scene) {
+@@ -961,9 +966,21 @@ draw_cursor(struct scene *scene) {
          return;
      }
  

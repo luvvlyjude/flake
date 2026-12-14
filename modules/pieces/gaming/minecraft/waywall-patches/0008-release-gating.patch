@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Sat, 5 Dec 2026 19:17:12 -0800
-Subject: [PATCH 07/16] syncobj: only keep game buffers while mirrors read them
+Subject: [PATCH 08/17] syncobj: only keep game buffers while mirrors read them
 
 Every game frame went through waywall's release path (an eventfd wakeup and several syncobj ioctls) even with no mirror on screen. Once nothing has read the surface for a while, pass the game's release point to the host untouched, as before explicit-sync reads.
 ---

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Sat, 5 Dec 2026 21:18:01 -0800
-Subject: [PATCH 13/16] backend: track the refresh rate of the host's monitors
+Subject: [PATCH 13/17] backend: track the refresh rate of the host's monitors
 
 Binds the host's wl_outputs and records which ones waywall's window is on, so server_backend_get_refresh can report the fastest of them (60 Hz until known). Core protocol only, so it works on any compositor.
 ---
@@ -173,10 +173,10 @@ index 130048c..79f9a2e 100644
 +    }
 +}
 diff --git a/waywall/server/ui.c b/waywall/server/ui.c
-index a269b98..be61d7f 100644
+index dc985cf..9f3e6cc 100644
 --- a/waywall/server/ui.c
 +++ b/waywall/server/ui.c
-@@ -343,10 +343,14 @@ on_view_surface_commit(struct wl_listener *listener, void *data) {
+@@ -372,10 +372,14 @@ on_view_surface_committed(struct wl_listener *listener, void *data) {
  }
  
  static void

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Sat, 5 Dec 2026 20:06:25 -0800
-Subject: [PATCH 10/16] scene: draw floating views into the game buffer
+Subject: [PATCH 10/17] scene: draw floating views into the game buffer
 
 A visible Ninjabrain Bot window is a host subsurface above the game, which blocks direct scanout. Take each floating view's contents at its own commit (an imported dmabuf held from the client, or a copy of shm pixels), draw them with the configured opacity while drawing in place, and stack the host subsurfaces below the game.
 
@@ -11,14 +11,14 @@ Falls back to the host until a view's contents are available.
  include/server/gl.h     |  16 +++
  include/server/ui.h     |   3 +-
  include/server/wl_shm.h |   4 +
- waywall/scene.c         | 118 +++++++++++++++++++-
+ waywall/scene.c         | 125 +++++++++++++++++++++-
  waywall/server/gl.c     | 232 +++++++++++++++++++++++++++++++++++++++-
  waywall/server/ui.c     |   5 +
  waywall/server/wl_shm.c |  31 ++++++
- 8 files changed, 409 insertions(+), 7 deletions(-)
+ 8 files changed, 415 insertions(+), 8 deletions(-)
 
 diff --git a/include/scene.h b/include/scene.h
-index e8b1845..06884b6 100644
+index 7ede067..468fe09 100644
 --- a/include/scene.h
 +++ b/include/scene.h
 @@ -27,6 +27,7 @@ struct scene {
@@ -29,9 +29,9 @@ index e8b1845..06884b6 100644
  
          unsigned int font_tex;
      } buffers;
-@@ -47,6 +48,12 @@ struct scene {
- 
-     int skipped_frames;
+@@ -45,6 +46,12 @@ struct scene {
+         struct wl_list unsorted_text;    // scene_object.link
+     } objects;
  
 +    // How the host's floating window subsurfaces were last ordered, see restack.
 +    struct {
@@ -43,7 +43,7 @@ index e8b1845..06884b6 100644
      struct {
          struct wl_array current, previous; // struct box
 diff --git a/include/server/gl.h b/include/server/gl.h
-index a491726..4277e39 100644
+index a766602..fcf323f 100644
 --- a/include/server/gl.h
 +++ b/include/server/gl.h
 @@ -69,9 +69,13 @@ struct server_gl {
@@ -80,7 +80,7 @@ index a491726..4277e39 100644
  bool server_gl_inplace_begin(struct server_gl *gl, const struct box *srcs, size_t num_srcs);
  void server_gl_inplace_end(struct server_gl *gl);
 diff --git a/include/server/ui.h b/include/server/ui.h
-index 34df16f..ad68dae 100644
+index 16c48fe..1d224ea 100644
 --- a/include/server/ui.h
 +++ b/include/server/ui.h
 @@ -35,7 +35,8 @@ struct server_ui {
@@ -107,7 +107,7 @@ index 301f46e..c7612ef 100644
 +bool server_shm_buffer_get(struct server_buffer *buffer, int *fd, int32_t *offset, int32_t *stride,
 +                           uint32_t *format);
 diff --git a/waywall/scene.c b/waywall/scene.c
-index f7e5464..36c1e55 100644
+index b99ead6..48eb61b 100644
 --- a/waywall/scene.c
 +++ b/waywall/scene.c
 @@ -1,5 +1,6 @@
@@ -134,27 +134,23 @@ index f7e5464..36c1e55 100644
  static void draw_objects_above(struct scene *scene);
  static void draw_vertex_list(struct scene_shader *shader, size_t num_vertices);
  static inline bool should_draw_frame(struct scene *scene);
-@@ -381,14 +385,18 @@ on_gl_frame(struct wl_listener *listener, void *data) {
-     //
-     // Checked before entering the GL context, which costs two eglMakeCurrent calls.
+@@ -368,9 +372,13 @@ static void
+ on_gl_frame(struct wl_listener *listener, void *data) {
+     struct scene *scene = wl_container_of(listener, scene, on_gl_frame);
+ 
+-    // Drawn into the game buffer. Never throttled, since every game frame has to carry the scene.
      bool content = should_draw_frame(scene);
+-    bool inplace = content && draw_inplace(scene);
 +    bool views_ready;
 +    bool views = floating_views(scene, &views_ready);
++
++    // Drawn into the game buffer. Never throttled, since every game frame has to carry the scene.
++    bool inplace = (content || views) && views_ready && draw_inplace(scene);
++    restack(scene, inplace);
  
-     // Drawn into the game buffer, which needs no blank frames afterwards. Never throttled, since
-     // every game frame has to carry the scene.
--    if (content && draw_inplace(scene)) {
-+    if ((content || views) && views_ready && draw_inplace(scene)) {
-+        restack(scene, true);
-         server_gl_unmap(scene->gl);
-         scene->skipped_frames = 2;
-         return;
-     }
-+    restack(scene, false);
- 
-     if (!content && scene->skipped_frames >= 2) {
-         // A blank surface still sits above the game, so the host would keep blending it.
-@@ -649,6 +657,109 @@ draw_frame(struct scene *scene) {
+     // Committing this surface at another time than the game tends to break VRR, and the host has to
+     // blend it even when it is blank. With nothing to draw on it, take it off the screen instead.
+@@ -632,6 +640,114 @@ draw_frame(struct scene *scene) {
      damage_swap(scene);
  }
  
@@ -187,8 +183,10 @@ index f7e5464..36c1e55 100644
 +    scene->stack.views_generation = scene->ui->views_generation;
 +
 +    struct server_surface *game = scene->gl->capture.surface;
++    bool moving = false;
 +    struct server_view *view;
 +    wl_list_for_each (view, &scene->ui->views, link) {
++        moving = moving || view->moving;
 +        if (!view->subsurface || view->current.centered) {
 +            continue;
 +        }
@@ -198,7 +196,10 @@ index f7e5464..36c1e55 100644
 +            wl_subsurface_place_above(view->subsurface, scene->gl->surface.remote);
 +        }
 +    }
-+    wl_surface_commit(scene->ui->tree.surface);
++    // While the game moves, the parent is committed right after its new buffer.
++    if (!moving) {
++        wl_surface_commit(scene->ui->tree.surface);
++    }
 +}
 +
 +static void
@@ -264,7 +265,7 @@ index f7e5464..36c1e55 100644
  static void
  src_add(struct wl_array *srcs, const struct box *src) {
      struct box *slot = wl_array_add(srcs, sizeof(*slot));
-@@ -692,6 +803,7 @@ draw_inplace(struct scene *scene) {
+@@ -675,6 +791,7 @@ draw_inplace(struct scene *scene) {
              glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
  
              draw_objects_above(scene);
@@ -272,7 +273,7 @@ index f7e5464..36c1e55 100644
              server_gl_inplace_end(scene->gl);
          }
      }
-@@ -871,6 +983,7 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
+@@ -854,6 +971,7 @@ scene_create(struct config *cfg, struct server_gl *gl, struct server_ui *ui) {
          // Initialize vertex buffers.
          glGenBuffers(1, &scene->buffers.debug);
          glGenBuffers(1, &scene->buffers.stencil_rect);
@@ -280,7 +281,7 @@ index f7e5464..36c1e55 100644
  
          // Initialize the font texture atlas.
          glGenTextures(1, &scene->buffers.font_tex);
-@@ -937,7 +1050,8 @@ scene_destroy(struct scene *scene) {
+@@ -920,7 +1038,8 @@ scene_destroy(struct scene *scene) {
              free(scene->shaders.data[i].name);
          }
  
@@ -291,7 +292,7 @@ index f7e5464..36c1e55 100644
      }
      free(scene->shaders.data);
 diff --git a/waywall/server/gl.c b/waywall/server/gl.c
-index df83c7e..db19a66 100644
+index 38a22e3..f27bf1e 100644
 --- a/waywall/server/gl.c
 +++ b/waywall/server/gl.c
 @@ -6,6 +6,7 @@
@@ -378,7 +379,7 @@ index df83c7e..db19a66 100644
  
      return gl_buffer;
  
-@@ -712,6 +737,12 @@ server_gl_create(struct server *server) {
+@@ -706,6 +731,12 @@ server_gl_create(struct server *server) {
  
      wl_list_init(&gl->capture.buffers);
  
@@ -391,7 +392,7 @@ index df83c7e..db19a66 100644
      wl_signal_init(&gl->events.frame);
  
      return gl;
-@@ -761,6 +792,13 @@ server_gl_destroy(struct server_gl *gl) {
+@@ -755,6 +786,13 @@ server_gl_destroy(struct server_gl *gl) {
          glDeleteTextures(1, &gl->inplace.scratch);
      }
  
@@ -405,7 +406,7 @@ index df83c7e..db19a66 100644
      // Destroy surface resources.
      wl_list_remove(&gl->on_ui_resize.link);
  
-@@ -1039,6 +1077,192 @@ server_gl_inplace_end(struct server_gl *gl) {
+@@ -1033,6 +1071,192 @@ server_gl_inplace_end(struct server_gl *gl) {
      }
  }
  
@@ -599,10 +600,10 @@ index df83c7e..db19a66 100644
  server_gl_set_capture(struct server_gl *gl, struct server_surface *surface) {
      if (gl->capture.surface) {
 diff --git a/waywall/server/ui.c b/waywall/server/ui.c
-index 34f2626..b8f6459 100644
+index 5c6e253..56fe3d1 100644
 --- a/waywall/server/ui.c
 +++ b/waywall/server/ui.c
-@@ -594,6 +594,7 @@ server_view_commit(struct server_view *view) {
+@@ -623,6 +623,7 @@ server_view_commit(struct server_view *view) {
  
      if (view->pending.present & VIEW_STATE_CENTERED) {
          view->current.centered = view->pending.centered;
@@ -610,7 +611,7 @@ index 34f2626..b8f6459 100644
  
          if (view->alpha_surface) {
              wp_alpha_modifier_surface_v1_set_multiplier(
-@@ -622,6 +623,10 @@ server_view_commit(struct server_view *view) {
+@@ -651,6 +652,10 @@ server_view_commit(struct server_view *view) {
          view->impl->set_size(view->impl_data, view->current.width, view->current.height);
      }
  

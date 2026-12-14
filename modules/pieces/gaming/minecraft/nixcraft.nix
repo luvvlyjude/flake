@@ -45,17 +45,17 @@
             waywall = {
               enable = true;
               # Direct scanout with tearing, and no mirror flicker on NVIDIA; in order, each needs the
-              # ones before it. 0016 is test-only (stats for `waywall-stats`).
+              # ones before it. 0017 is test-only (stats for `waywall-stats`).
               package = pkgs.waywall.overrideAttrs (old: {
                 patches = (old.patches or [ ]) ++ [
                   ./waywall-patches/0001-opaque-region.patch
-                  ./waywall-patches/0002-mirror-explicit-sync.patch
-                  ./waywall-patches/0003-dmabuf-cache.patch
-                  ./waywall-patches/0004-mirror-throttle.patch
-                  ./waywall-patches/0005-idle-skip.patch
-                  ./waywall-patches/0006-overlay-damage.patch
-                  ./waywall-patches/0007-release-gating.patch
-                  ./waywall-patches/0008-unmap-overlay.patch
+                  ./waywall-patches/0002-unmap-overlay.patch
+                  ./waywall-patches/0003-skip-unchanged-layout.patch
+                  ./waywall-patches/0004-mirror-explicit-sync.patch
+                  ./waywall-patches/0005-dmabuf-cache.patch
+                  ./waywall-patches/0006-mirror-throttle.patch
+                  ./waywall-patches/0007-overlay-damage.patch
+                  ./waywall-patches/0008-release-gating.patch
                   ./waywall-patches/0009-inplace-draw.patch
                   ./waywall-patches/0010-inplace-floating.patch
                   ./waywall-patches/0011-inplace-cursor.patch
@@ -63,7 +63,8 @@
                   ./waywall-patches/0013-host-refresh.patch
                   ./waywall-patches/0014-cursor-handoff.patch
                   ./waywall-patches/0015-cursor-position.patch
-                  ./waywall-patches/0016-stats.patch
+                  ./waywall-patches/0016-mirror-resize.patch
+                  ./waywall-patches/0017-stats.patch
                 ];
                 # 0011 loads the cursor image with libXcursor
                 buildInputs = old.buildInputs ++ [

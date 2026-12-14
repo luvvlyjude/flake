@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: draft <draft@localhost>
 Date: Sat, 5 Dec 2026 19:17:57 -0800
-Subject: [PATCH 16/16] gl: log per-frame stats (test only)
+Subject: [PATCH 17/17] gl: log per-frame stats (test only)
 
 Logs once a second the game's buffer size (which tells modes apart), how many game commits, mirror reads, frames drawn into the game buffer, waywall swaps, buffer imports and eglMakeCurrent calls happened, and the average time per commit spent in each. For A/B tests; not for upstream.
 ---
@@ -9,7 +9,7 @@ Logs once a second the game's buffer size (which tells modes apart), how many ga
  1 file changed, 74 insertions(+), 5 deletions(-)
 
 diff --git a/waywall/server/gl.c b/waywall/server/gl.c
-index db19a66..dcbf162 100644
+index 4b3cfcd..586775f 100644
 --- a/waywall/server/gl.c
 +++ b/waywall/server/gl.c
 @@ -19,6 +19,7 @@
@@ -99,7 +99,7 @@ index db19a66..dcbf162 100644
      if (!gl_buffer) {
          return nullptr;
      }
-@@ -285,6 +349,7 @@ gl_fence(struct server_gl *gl) {
+@@ -289,6 +353,7 @@ gl_fence(struct server_gl *gl) {
  static void
  on_surface_commit(struct wl_listener *listener, void *data) {
      struct server_gl *gl = wl_container_of(listener, gl, on_surface_commit);
@@ -107,7 +107,7 @@ index db19a66..dcbf162 100644
  
      // Without mirrors there is nothing to read, so stop keeping a buffer from the game.
      if (!gl->capture.read) {
-@@ -295,6 +360,8 @@ on_surface_commit(struct wl_listener *listener, void *data) {
+@@ -300,6 +365,8 @@ on_surface_commit(struct wl_listener *listener, void *data) {
      gl->capture.picked = false;
      gl->capture.read = false;
      wl_signal_emit_mutable(&gl->events.frame, nullptr);
@@ -116,7 +116,7 @@ index db19a66..dcbf162 100644
  }
  
  static void
-@@ -435,7 +502,7 @@ gl_make_current(struct server_gl *gl) {
+@@ -441,7 +508,7 @@ gl_make_current(struct server_gl *gl) {
      if (eglGetCurrentContext() == gl->egl.ctx) {
          return true;
      }
@@ -143,7 +143,7 @@ index db19a66..dcbf162 100644
          ww_panic("failed to exit EGL context: %s", egl_strerror());
      }
  }
-@@ -1068,6 +1135,7 @@ server_gl_inplace_end(struct server_gl *gl) {
+@@ -1066,6 +1133,7 @@ server_gl_inplace_end(struct server_gl *gl) {
  
      glBindFramebuffer(GL_FRAMEBUFFER, 0);
      gl->inplace.active = false;
@@ -151,7 +151,7 @@ index db19a66..dcbf162 100644
  
      // The host waits for waywall's draws, which waited for the game's.
      int fence = gl_fence(gl);
-@@ -1360,7 +1428,8 @@ server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size_t co
+@@ -1353,7 +1421,8 @@ server_gl_swap_buffers(struct server_gl *gl, const struct box *damage, size_t co
      }
  
      eglSwapInterval(gl->egl.display, 0);
