@@ -47,21 +47,16 @@
       };
 
       fileSystems = {
-        "/" =
-          let
-            uuid = "70fdf5d5-4f7c-4def-b8eb-6df5f6da441d";
-          in
-          {
-            device = "UUID=${uuid}";
-            fsType = "bcachefs";
-            options = [
-              "x-systemd.wants=bcachefs-wait-devices@${uuid}.service"
-              # recovery passes can outlast systemd's 90s default, which would kill the mount
-              "x-systemd.mount-timeout=infinity"
-              # keeps 1.39 able to mount /, drop once 1.40 is trusted
-              "version_upgrade=compatible"
-            ];
-          };
+        "/" = {
+          device = "UUID=70fdf5d5-4f7c-4def-b8eb-6df5f6da441d";
+          fsType = "bcachefs";
+          options = [
+            # recovery passes can outlast systemd's 90s default, which would kill the mount
+            "x-systemd.mount-timeout=infinity"
+            # keeps 1.39 able to mount /, drop once 1.40 is trusted
+            "version_upgrade=compatible"
+          ];
+        };
 
         "/boot" = {
           device = "/dev/disk/by-uuid/1926-4056";
@@ -89,14 +84,6 @@
           ];
         };
       };
-
-      # initrd already unlocked /, the stage 2 copy only hits EBUSY on the mounted device.
-      # The module's `bcachefs unlock -c` ExecCondition doesn't catch it. No nixpkgs issue
-      # found (2026-10-26); to test, drop this, reboot, `systemctl status unlock-bcachefs--`.
-      systemd.services."unlock-bcachefs--".enable = false;
-
-      # upstream unit lacks this, so its implicit Requires=sysinit.target survives switch-root
-      boot.initrd.systemd.services."bcachefs-wait-devices@".unitConfig.DefaultDependencies = false;
 
       swapDevices = [
         { device = "/dev/disk/by-uuid/b89e6dab-ac87-4ec9-8be6-5aad9d8d5ffd"; }
