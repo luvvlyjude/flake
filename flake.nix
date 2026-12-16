@@ -37,7 +37,7 @@
     };
 
     bcachefs-tools = {
-      url = "github:koverstreet/bcachefs-tools/v1.40.1";
+      url = "github:koverstreet/bcachefs-tools/v1.40.2";
       inputs = {
         nixpkgs.follows = "nixpkgs";
         crane.follows = "crane";
