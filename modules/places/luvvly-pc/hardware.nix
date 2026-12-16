@@ -22,13 +22,7 @@
           "kvm-amd"
         ];
         # stock it87 has no IT8688E, the fan chip on this X570 board.
-        # nixpkgs installs it next to the stock it87.ko.xz, which depmod then picks,
-        # so move it to updates/, which depmod always prefers. Last make flag wins.
-        extraModulePackages = [
-          (config.boot.kernelPackages.it87.overrideAttrs (old: {
-            makeFlags = old.makeFlags ++ [ "INSTALL_MOD_DIR=updates" ];
-          }))
-        ];
+        extraModulePackages = [ config.boot.kernelPackages.it87 ];
         # Gigabyte's ACPI claims the chip's ports, so it87 refuses to load without this
         extraModprobeConfig = "options it87 ignore_resource_conflict=1";
         blacklistedKernelModules = [
