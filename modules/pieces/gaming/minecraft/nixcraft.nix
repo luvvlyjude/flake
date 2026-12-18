@@ -186,12 +186,16 @@
             ranked = {
               version = "1.16.1";
               waywall.profile = "ranked";
-              mods = [
-                (pkgs.fetchurl {
-                  url = "https://cdn.modrinth.com/data/I9W1u5Ac/versions/Uppa2nGO/mcsrranked-6.0.12.jar";
-                  hash = "sha256-88U8h4jTG7hlugNPoKIawHWB07365RsevulblCatrE0=";
-                })
-              ];
+              mods =
+                let
+                  jar = builtins.head (builtins.head (lib.importJSON inputs.mcsr-ranked)).files;
+                in
+                [
+                  (pkgs.fetchurl {
+                    inherit (jar) url;
+                    inherit (jar.hashes) sha512;
+                  })
+                ];
             };
           };
         };

@@ -11,6 +11,10 @@
       url = "github:Minecraft-Java-Edition-Speedrunning/legal-mods";
       flake = false;
     };
+    mcsr-ranked = {
+      url = "file+https://api.modrinth.com/v2/project/mcsr-ranked/version";
+      flake = false;
+    };
 
     # source only, for pkgs/ninjabrain-box (see ./overlays)
     ktrompfl = {

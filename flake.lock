@@ -416,6 +416,18 @@
         "type": "github"
       }
     },
+    "mcsr-ranked": {
+      "flake": false,
+      "locked": {
+        "narHash": "sha256-JjdsZyIOeGoYJ2PEWDa4GzW2OOAYEnDZRp2hGYr6y8Y=",
+        "type": "file",
+        "url": "https://api.modrinth.com/v2/project/mcsr-ranked/version"
+      },
+      "original": {
+        "type": "file",
+        "url": "https://api.modrinth.com/v2/project/mcsr-ranked/version"
+      }
+    },
     "nix-github-actions": {
       "inputs": {
         "nixpkgs": [
@@ -540,6 +552,7 @@
         "legal-mods": "legal-mods",
         "llm-agents": "llm-agents",
         "mcsr-nixos": "mcsr-nixos",
+        "mcsr-ranked": "mcsr-ranked",
         "nixcraft": "nixcraft",
         "nixpkgs": "nixpkgs_2",
         "ponytail": "ponytail",
