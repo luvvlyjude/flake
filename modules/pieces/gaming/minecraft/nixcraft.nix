@@ -10,22 +10,22 @@
     let
       screenshotsDir = "${config.home.homeDirectory}/Pictures/Screenshots/Minecraft";
 
-      # get a mod file from a name and version range
-      # fetch external mod file if the file is .json
-      mkLegalMod =
-        name: versionRange:
+      # fetch legal mods by modid for a minecraft version
+      mkMcsrMods =
         let
-          dir = "${inputs.legal-mods}/legal-mods/${name}/${versionRange}";
-          file = "${dir}/${builtins.head (builtins.attrNames (builtins.readDir dir))}";
-          json = builtins.fromJSON (builtins.readFile file);
+          inherit (lib.importJSON "${inputs.mcsr-meta}/mods.json") mods;
         in
-        if lib.hasSuffix ".json" file then
-          pkgs.fetchurl {
-            url = json.link;
-            sha512 = json.hash;
-          }
-        else
-          file;
+        version:
+        map (
+          name:
+          let
+            mod = lib.findFirst (m: m.modid == name) (throw "mcsr-meta: no mod ${name}") mods;
+            file = lib.findFirst (
+              v: lib.elem version v.target_version
+            ) (throw "mcsr-meta: ${name} has no ${version}") mod.versions;
+          in
+          pkgs.fetchurl { inherit (file) url sha512; }
+        );
     in
     {
       imports = [
@@ -140,28 +140,28 @@
                       '';
                 };
 
-            mods = [
-              (mkLegalMod "antigone" "1.16.1")
-              (mkLegalMod "antiresourcereload" "1.16.1")
-              (mkLegalMod "atum" "1.16-1.16.1")
-              (mkLegalMod "chunkumulator" "1.16-1.16.1")
-              (mkLegalMod "extra-options" "1.16-1.16.1")
-              (mkLegalMod "fast_reset" "1.16-1.16.5")
-              (mkLegalMod "forceport" "1.14-1.21.8")
-              (mkLegalMod "hermes" "1.16.1")
-              (mkLegalMod "hermes-core" "1.0+")
-              (mkLegalMod "krypton" "1.15-1.16.1")
-              (mkLegalMod "lazydfu" "1.14-1.18.2")
-              (mkLegalMod "lazystronghold" "1.16.1")
-              (mkLegalMod "lithium" "1.16.1")
-              (mkLegalMod "sodium" "1.16.1")
-              (mkLegalMod "speedrunapi" "1.16-1.16.1")
-              (mkLegalMod "speedrunigt" "1.16.1")
-              (mkLegalMod "standardsettings" "1.16-1.16.1")
-              (mkLegalMod "starlight" "1.16-1.16.5")
-              (mkLegalMod "state-output" "1.16-1.18.1")
-              (mkLegalMod "voyager" "1.14-1.16.5")
-              (mkLegalMod "worldpreview" "1.16-1.16.1")
+            mods = mkMcsrMods "1.16.1" [
+              "antigone"
+              "antiresourcereload"
+              "atum"
+              "chunkumulator"
+              "extra-options"
+              "fast_reset"
+              "forceport"
+              "hermes"
+              "hermes-core"
+              "krypton"
+              "lazydfu"
+              "lazystronghold"
+              "lithium"
+              "sodium"
+              "speedrunapi"
+              "speedrunigt"
+              "standardsettings"
+              "starlight"
+              "state-output"
+              "voyager"
+              "worldpreview"
             ];
           };
 
@@ -177,9 +177,9 @@
                 minMemory = 10240;
                 maxMemory = 12288;
               };
-              mods = [
-                (mkLegalMod "glacier" "1.16.1")
-                (mkLegalMod "seedqueue" "1.16.1")
+              mods = mkMcsrMods "1.16.1" [
+                "glacier"
+                "seedqueue"
               ];
             };
 

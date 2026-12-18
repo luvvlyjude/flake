@@ -7,8 +7,9 @@
 
     crane.url = "github:ipetkov/crane";
 
-    legal-mods = {
-      url = "github:Minecraft-Java-Edition-Speedrunning/legal-mods";
+    # for mcsr mods
+    mcsr-meta = {
+      url = "github:tildejustin/mcsr-meta/schema-7";
       flake = false;
     };
     mcsr-ranked = {

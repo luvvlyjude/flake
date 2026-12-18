@@ -358,22 +358,6 @@
         "type": "github"
       }
     },
-    "legal-mods": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1796542052,
-        "narHash": "sha256-Q1xptFK0qLiKKA+Cvk9bbgvKtxZNrz9y1qRccdgx+Fw=",
-        "owner": "Minecraft-Java-Edition-Speedrunning",
-        "repo": "legal-mods",
-        "rev": "954c12d24606ce5a5bc3b05bbe764ba8b10211c1",
-        "type": "github"
-      },
-      "original": {
-        "owner": "Minecraft-Java-Edition-Speedrunning",
-        "repo": "legal-mods",
-        "type": "github"
-      }
-    },
     "llm-agents": {
       "inputs": {
         "bun2nix": "bun2nix",
@@ -392,6 +376,23 @@
       "original": {
         "owner": "numtide",
         "repo": "llm-agents.nix",
+        "type": "github"
+      }
+    },
+    "mcsr-meta": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797268574,
+        "narHash": "sha256-a4YcCNDy/CMrw7JuUnvndvYN3f4SE4WgdFcm9+Ri+hc=",
+        "owner": "tildejustin",
+        "repo": "mcsr-meta",
+        "rev": "ebd45009d023cca724faa2e483b33d038793c1d5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "tildejustin",
+        "ref": "schema-7",
+        "repo": "mcsr-meta",
         "type": "github"
       }
     },
@@ -549,8 +550,8 @@
         "jay-screenshot": "jay-screenshot",
         "jay-tray-item": "jay-tray-item",
         "ktrompfl": "ktrompfl",
-        "legal-mods": "legal-mods",
         "llm-agents": "llm-agents",
+        "mcsr-meta": "mcsr-meta",
         "mcsr-nixos": "mcsr-nixos",
         "mcsr-ranked": "mcsr-ranked",
         "nixcraft": "nixcraft",
