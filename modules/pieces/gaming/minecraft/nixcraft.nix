@@ -32,6 +32,9 @@
         inputs.nixcraft.homeModules.default
       ];
 
+      # keep mcsr ranked input from gc because download count updates the hash
+      home.extraDependencies = [ inputs.mcsr-ranked ];
+
       systemd.user.tmpfiles.rules = [ "d ${screenshotsDir} 0755 - - -" ];
 
       nixcraft = {
