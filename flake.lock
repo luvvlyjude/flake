@@ -97,11 +97,11 @@
     },
     "crane": {
       "locked": {
-        "lastModified": 1797383977,
-        "narHash": "sha256-u1XjFo2JhkMnUTMTEdR1GiI5LOnFJf24fobt1D9U9OQ=",
+        "lastModified": 1797626930,
+        "narHash": "sha256-nyuiKlVSUR0uSPxoChkjRiOyr9zib9OAqIDFeCLYntU=",
         "owner": "ipetkov",
         "repo": "crane",
-        "rev": "d998cece3aa3e1b6bbb405f361af53b7e3682406",
+        "rev": "d34be037e76a38deabf3b0e5605781e667f806f0",
         "type": "github"
       },
       "original": {
@@ -213,11 +213,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797414674,
-        "narHash": "sha256-thQ5ByiHf5zinfMJowaRq2KdJ9BIi/bqYUQ6l2/ZwkY=",
+        "lastModified": 1797631142,
+        "narHash": "sha256-c9rrvbLgGgexQwot/5DPVymKy+qTZk0YuGo+g38OV9I=",
         "owner": "nix-community",
         "repo": "home-manager",
-        "rev": "e101d9a9c6366e12006d2e540d8491b6396fe568",
+        "rev": "6249d08823f93dc35cb6fdfaeab58acce9de216a",
         "type": "github"
       },
       "original": {
@@ -366,11 +366,11 @@
         "systems": "systems_2"
       },
       "locked": {
-        "lastModified": 1797575222,
-        "narHash": "sha256-1eJ/zJMx6BCLiOOa3lARjYCdCuYdCVzQfoimg0XJK+M=",
+        "lastModified": 1797663610,
+        "narHash": "sha256-cUbDth0vkzoHbQ7si1KDZYp1uU/Cz8qsDSortXFEP/U=",
         "owner": "numtide",
         "repo": "llm-agents.nix",
-        "rev": "3d6255d718dd9b524da748c34378cb5c4a875e3b",
+        "rev": "67789dd89d4d6636edeeac63b9693d83679a9f86",
         "type": "github"
       },
       "original": {
@@ -420,7 +420,7 @@
     "mcsr-ranked": {
       "flake": false,
       "locked": {
-        "narHash": "sha256-sauAdeZ9XWqsLIAuNuTEja2airyNqWCC7RN5Dfux5LQ=",
+        "narHash": "sha256-L5EwEu17i8YNgctGP9H7EEAR/wii6X4oUwf7HQPOmUY=",
         "type": "file",
         "url": "https://api.modrinth.com/v2/project/mcsr-ranked/version"
       },
@@ -460,11 +460,11 @@
         "sources": "sources"
       },
       "locked": {
-        "lastModified": 1797574578,
-        "narHash": "sha256-oNLSbeimoWEfGLS/VCS7NI5kex5NR3rqzmek9VjPdEk=",
+        "lastModified": 1797659785,
+        "narHash": "sha256-vsQTIIZp4X7B8bi/RsF3tq5YQ47HFyjqFM/MMNzVUV4=",
         "owner": "loystonpais",
         "repo": "nixcraft",
-        "rev": "3e4f8e820b51c8719a9245f62dbba03859de0861",
+        "rev": "85870c047c9421cbd48e878941483d38894e5eb1",
         "type": "github"
       },
       "original": {
@@ -572,11 +572,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797495327,
-        "narHash": "sha256-iaVY4RPGul5aSYu0UtdPH+7OBt6kWplOWlSSPeeyqc0=",
+        "lastModified": 1797580610,
+        "narHash": "sha256-yTvztENzFoHl44aZNdsOdNxVQ5RQfOhcO7C7+hGAviA=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "d7247da512f137bc56f529511a0fea50ec0b37b3",
+        "rev": "7fa794cf6ea35b7d64455be9972fdd967d5748d5",
         "type": "github"
       },
       "original": {
@@ -608,11 +608,11 @@
     "sources": {
       "flake": false,
       "locked": {
-        "lastModified": 1797563543,
-        "narHash": "sha256-YySdHXk8C2wgIwwCn/GDAjdtEpWw1Wnh45rqyX0PHfM=",
+        "lastModified": 1797649536,
+        "narHash": "sha256-c6SpJqTKfOI7zk7ATHFwTblv9zYE4U+njmOGYc7+s+s=",
         "owner": "loystonpais",
         "repo": "minecraft-sources",
-        "rev": "556a36a69fd621167339e58de300542436f7fb52",
+        "rev": "c1b7efa20e590c845cbb7cb3b4d86b7e5e5def15",
         "type": "github"
       },
       "original": {
@@ -715,11 +715,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797556629,
-        "narHash": "sha256-orxftB6R2Y8RGMtcNyvl6rDz81o6MlTXODvMnaL+CqM=",
+        "lastModified": 1797653390,
+        "narHash": "sha256-mJpY8usW1BSEApaM87T8qPTCXXkeQBxUvCUh9eKEnhg=",
         "owner": "0xc000022070",
         "repo": "zen-browser-flake",
-        "rev": "39d32b6d85a017ded83395cf74b350c4589cdf1b",
+        "rev": "1c7bcb5438d054a4b617b4ec66243a1f74fa1b20",
         "type": "github"
       },
       "original": {
