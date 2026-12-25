@@ -99,7 +99,8 @@
     };
 
     rust-overlay = {
-      url = "github:oxalica/rust-overlay";
+      # pinned to rust 1.100, jay doesn't build on 1.101 (std::intrinsics import)
+      url = "github:oxalica/rust-overlay/cbb147b0c1ba528cf4cf888be59d4b236ed0c59f";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
