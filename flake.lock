@@ -366,11 +366,11 @@
         "systems": "systems_2"
       },
       "locked": {
-        "lastModified": 1798086822,
-        "narHash": "sha256-GbVe1L+kBYQgGomXvZ2tgt9i3SZsPpVt1Yzh1A1Vtxk=",
+        "lastModified": 1798172209,
+        "narHash": "sha256-4WKyfu5aLJGqMKK+vbMgpmVFUO0HDix5ifz749SpQ00=",
         "owner": "numtide",
         "repo": "llm-agents.nix",
-        "rev": "28f2804242f1398d03584562510cc6874f93b188",
+        "rev": "5e4913b73623c8c07ac9a52f55744527f7d4e636",
         "type": "github"
       },
       "original": {
@@ -420,7 +420,7 @@
     "mcsr-ranked": {
       "flake": false,
       "locked": {
-        "narHash": "sha256-tnZpM1MSvlTmfE0jYpUbOHxlFmSQpgMj27RtJxGkbP8=",
+        "narHash": "sha256-Gou2WM9DDT96BYTSwncUWYTvZOCvo7K93VPiaH2gEoI=",
         "type": "file",
         "url": "https://api.modrinth.com/v2/project/mcsr-ranked/version"
       },
@@ -460,11 +460,11 @@
         "sources": "sources"
       },
       "locked": {
-        "lastModified": 1798008874,
-        "narHash": "sha256-ullu3CkwbaCgrvXoJL8hg8L7/TR56XJ8jb1aH7O0LEU=",
+        "lastModified": 1798095870,
+        "narHash": "sha256-8RjJkp1rLBFksPxzX4wlcZ6DmYslX9HAMByweRHvtI8=",
         "owner": "loystonpais",
         "repo": "nixcraft",
-        "rev": "2f69999e754ce9e02960d6396c30d7cdac88b22c",
+        "rev": "2e292488ecc8154f717e272b656800665f85937f",
         "type": "github"
       },
       "original": {
@@ -572,11 +572,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798014919,
-        "narHash": "sha256-4m/NAlL71jUFV8QtEXgkGdoc/516M5gFCFRbtz29cYs=",
+        "lastModified": 1798141607,
+        "narHash": "sha256-+iYIytyKcriYO5+NlCPa9pNllYLcE+hQg0rSODPBGrI=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "cbb147b0c1ba528cf4cf888be59d4b236ed0c59f",
+        "rev": "d4c16057e15ae2f8bb7111d065bdbb6cd50dfae3",
         "type": "github"
       },
       "original": {
@@ -608,11 +608,11 @@
     "sources": {
       "flake": false,
       "locked": {
-        "lastModified": 1797998451,
-        "narHash": "sha256-J4JcSFYvntjnPKYzOllrO30sIbzOXeG2fNt0/z/Vr7E=",
+        "lastModified": 1798085216,
+        "narHash": "sha256-/hVTat7hmAlDCqSX7aAbyQeV/jR7071GV+apQ1pSqPo=",
         "owner": "loystonpais",
         "repo": "minecraft-sources",
-        "rev": "ef3a4d3fed69ad42e0263446036f0eec6c11a32f",
+        "rev": "3ebc2ae2c50c6c9874aee7b7aa655c5da968c39b",
         "type": "github"
       },
       "original": {
@@ -715,11 +715,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798091420,
-        "narHash": "sha256-MH728Bgecfa14uO8Yx29T/C2mbCBAB8uaiDUQ5PBTMM=",
+        "lastModified": 1798123618,
+        "narHash": "sha256-98XLyk/pMRWQTxp8QLXclya7BVyh93wDihsD/ldkYVE=",
         "owner": "0xc000022070",
         "repo": "zen-browser-flake",
-        "rev": "d7fd4a6a95de1dace171ea732fd7a32f6d51f1fe",
+        "rev": "69251743bd1dba9b347f2017d9c5d43ec271854f",
         "type": "github"
       },
       "original": {
