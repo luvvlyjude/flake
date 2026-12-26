@@ -82,11 +82,11 @@
     "classifier-dev": {
       "flake": false,
       "locked": {
-        "lastModified": 1797550479,
-        "narHash": "sha256-VCkeLBmTYiKuucahB7mXZsRqLZ3jhFHr/gXz96dPs0w=",
+        "lastModified": 1798318222,
+        "narHash": "sha256-JMh22Xilx0NYYvgOxrw7KHlW4495TwRtarRjaOhEFuw=",
         "owner": "mrmps",
         "repo": "classifier-dev",
-        "rev": "f39f88163a861a537f1ff856f134c1e9ab63c37f",
+        "rev": "4f2c25446e583a982fa75eb3b9cb76925dccff19",
         "type": "github"
       },
       "original": {
@@ -285,11 +285,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796386544,
-        "narHash": "sha256-UqPZhTCSgOqSc4BF9Bd+fDGZtJL5bw4lON+l6nlkVOI=",
+        "lastModified": 1798303637,
+        "narHash": "sha256-SW2uTFcXMFO/rQ2TIBe4fiR3Ji/kmyzxNIwQ7OjveMI=",
         "owner": "mahkoh",
         "repo": "jay",
-        "rev": "26cca1079b73e7a626d2428d83624eef6a00bb6d",
+        "rev": "de2512d740946d69e7d34718ef1b678d19b5c497",
         "type": "github"
       },
       "original": {
@@ -345,11 +345,11 @@
     "ktrompfl": {
       "flake": false,
       "locked": {
-        "lastModified": 1797699662,
-        "narHash": "sha256-NKBp4rW9dj2j6H8W1zfi5WTvMCW8TWBaHLdeIXXY1B4=",
+        "lastModified": 1798316472,
+        "narHash": "sha256-4BFnLgeX63RsPuzCrr0dFL6+rjSBdeE1+/6szlH7Lfk=",
         "owner": "Ktrompfl",
         "repo": "nix-config",
-        "rev": "59808c88c7a22f3032f88c00f101d1b6867423c8",
+        "rev": "a088d8a6efb47c12d588ffc2eeed9a16032636ed",
         "type": "github"
       },
       "original": {
@@ -366,11 +366,11 @@
         "systems": "systems_2"
       },
       "locked": {
-        "lastModified": 1798258892,
-        "narHash": "sha256-zRHO+/v2YGfxzUAY7DZz770Pd1LPRvKrl3ixGqR21Ak=",
+        "lastModified": 1798320849,
+        "narHash": "sha256-UjbBi98uQ/a+ml1+Ud8aw7erUfstp3QFAiHQFySriag=",
         "owner": "numtide",
         "repo": "llm-agents.nix",
-        "rev": "4c635b06af5890361fae2f52df04d6831616fa60",
+        "rev": "f20c0b0cee7b1b762725e4561d785c9005d72717",
         "type": "github"
       },
       "original": {
@@ -420,7 +420,7 @@
     "mcsr-ranked": {
       "flake": false,
       "locked": {
-        "narHash": "sha256-jbNyNZ6weC+KLCNfZbX7qsp6Xm//06aRgyRtNx6uHSw=",
+        "narHash": "sha256-A/1Z2Q4TWwaxv9SMtljsVYlodnafLLmQfsl0OK6atDs=",
         "type": "file",
         "url": "https://api.modrinth.com/v2/project/mcsr-ranked/version"
       },
@@ -460,11 +460,11 @@
         "sources": "sources"
       },
       "locked": {
-        "lastModified": 1798183577,
-        "narHash": "sha256-h81mE1fhEK5jIBMhuhwwnyx7RsGzHiP/mfxTs2hkjdc=",
+        "lastModified": 1798268372,
+        "narHash": "sha256-AOiruT6OboLtDteaaCp6qif9Opg5C6RiysfgBZc19OQ=",
         "owner": "loystonpais",
         "repo": "nixcraft",
-        "rev": "ee3785781b84937dcac2818494b34d21b4e7ac3d",
+        "rev": "f82387b3d039a58422a46a9ef8073137f2fd2417",
         "type": "github"
       },
       "original": {
@@ -572,17 +572,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798014919,
-        "narHash": "sha256-4m/NAlL71jUFV8QtEXgkGdoc/516M5gFCFRbtz29cYs=",
+        "lastModified": 1798273644,
+        "narHash": "sha256-oU9IMC79Amgv5Jl6PtP6srMdS56c/ApC9rKzVBIEIxg=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "cbb147b0c1ba528cf4cf888be59d4b236ed0c59f",
+        "rev": "88bc42d9c5909c2ef279c8231f6f128805dae3a8",
         "type": "github"
       },
       "original": {
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "cbb147b0c1ba528cf4cf888be59d4b236ed0c59f",
         "type": "github"
       }
     },
@@ -609,11 +608,11 @@
     "sources": {
       "flake": false,
       "locked": {
-        "lastModified": 1798170723,
-        "narHash": "sha256-UnjSDH49BfIJbBl69XqYQ0+OV/4DE3asBajoT8SJYHU=",
+        "lastModified": 1798256988,
+        "narHash": "sha256-Ttp+jY9wTBRp5caFQi3FdLMEBtxQNzxitDwYJRRMTyU=",
         "owner": "loystonpais",
         "repo": "minecraft-sources",
-        "rev": "3f9cd10d6cfceb0fe59006dcf5f50c76e9cb1ee0",
+        "rev": "e6f87ea1184c3409f0cd1de6b9df2b7a58b2e8cb",
         "type": "github"
       },
       "original": {
