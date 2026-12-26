@@ -1,21 +1,5 @@
 {
   "nodes": {
-    "ast-grep-agent-skill": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1796921568,
-        "narHash": "sha256-ShhAUE04pn/Rj1L2B0z31fg6cO7V3vAzrYV8ub90QU4=",
-        "owner": "ast-grep",
-        "repo": "agent-skill",
-        "rev": "eeaf83b410a230308f611dccdb8c701c1c667e20",
-        "type": "github"
-      },
-      "original": {
-        "owner": "ast-grep",
-        "repo": "agent-skill",
-        "type": "github"
-      }
-    },
     "bcachefs-tools": {
       "inputs": {
         "charon": [],
@@ -520,25 +504,8 @@
         "type": "github"
       }
     },
-    "ponytail": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1797270297,
-        "narHash": "sha256-HEOaEVuNmyjMYNSpZwHJxjfgYRbBqvaqqzYOs4zl7g8=",
-        "owner": "DietrichGebert",
-        "repo": "ponytail",
-        "rev": "c01848810e995f356b91dfcf5d1d24fa8c5dda67",
-        "type": "github"
-      },
-      "original": {
-        "owner": "DietrichGebert",
-        "repo": "ponytail",
-        "type": "github"
-      }
-    },
     "root": {
       "inputs": {
-        "ast-grep-agent-skill": "ast-grep-agent-skill",
         "bcachefs-tools": "bcachefs-tools",
         "classifier-dev": "classifier-dev",
         "crane": "crane",
@@ -556,7 +523,6 @@
         "mcsr-ranked": "mcsr-ranked",
         "nixcraft": "nixcraft",
         "nixpkgs": "nixpkgs_2",
-        "ponytail": "ponytail",
         "rust-overlay": "rust-overlay",
         "sops-nix": "sops-nix",
         "systems": "systems_3",

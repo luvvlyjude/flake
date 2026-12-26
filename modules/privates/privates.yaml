@@ -1,6 +1,8 @@
 emails:
     personal: ENC[AES256_GCM,data:LDskY/mUG7N6Swczar0EGT+mBA==,iv:zxXth0r8jKpOyiharwDj4GlyyWjP+Sd5MaAN+2KLFzY=,tag:VFGzVLjtnDQegwskfIlcCA==,type:str]
     online: ENC[AES256_GCM,data:gwpRyl+O1GLu6l0aMRTNAalybu8=,iv:fVSQeR4GaXm71JdAEKAsznCuHwBv/iPbJIQl2Xheuno=,tag:6dZkZDddHnq+D9Cweql5JQ==,type:str]
+context7:
+    api-key: ENC[AES256_GCM,data:tIKvbhFyF0+aVcQtA+zY08qgBjKSgoqfGQ6xcYDXLo9hm6LlrTQX1kMRCQ==,iv:W0k35xFPbISexTInvUSGsNkwe/PwhYOY/w0SxieAEcQ=,tag:ePs9pDV1uCijGmsEqTXDnw==,type:str]
 oo7:
     keyring-password: ENC[AES256_GCM,data:CpTVJyeWH9xenjnNtK9yviHGdZBTr/ecbPErVKV4S6In8Cm70RWGjDJvD1g=,iv:4xQHXNNtW5ZL6ZYAJvaxFT6ltZgQOLCUaQ/3NlGQyhw=,tag:nlkaVOjMVkfpIBTnl3s8uQ==,type:str]
 passwords:
@@ -18,7 +20,7 @@ sops:
             8VfrBnnTdstcctRK+y6a4CdeYZMiqu+MPHMkAWVQQw7mBky+EFJAxg==
             -----END AGE ENCRYPTED FILE-----
           recipient: age1tgue6pmlg4j69h6kju5xkmjac4twpfkrfvxkwlkarrkz9hg5nd0q38rrwm
-    lastmodified: "2026-11-15T09:36:34Z"
-    mac: ENC[AES256_GCM,data:BPe+dywHiY5U4kv+1Blk9zW9etCUo968pnbnkVkIpiN9oxbMobfWLByyTdLcrMg/JvkeIf0Dujff35F44WZMigQRbdRWKYOPESaMGzbAReMmnJtY9Cr1ZGXSBzVuIYyTHYhJWWjzazn8kjp8miZ9R0MctCIVfplcDYmCsoyRnAg=,iv:t0qWSDmReBdVLBrtRU7cQ+RBGsvCo1+NYt1OS3Eq9P0=,tag:dxjEEEorbf+RIHRIbL8SHQ==,type:str]
+    lastmodified: "2026-12-26T23:32:46Z"
+    mac: ENC[AES256_GCM,data:0boHqaJwUWwVwTp/ufewwGaarnTlNYlKuPXL8UPlqoNhi+k7xoyJGiKNKPH17Q6oQemXdbaxfNlb5pgH5sq/cAt58KGZ4StHT4Hk58IaVQhF320z0oD4hre0gmsrMzrIoz/IRGBs5MYkIjg8W4VK4IjgNAp0qBE5vCX3FizJ32c=,iv:ll02DLEI37/kLQyZBbHo5QAAZr2CNq2Yhpt2ktdKzmw=,tag:2a78FfJoPyAFCgyOGTjiCA==,type:str]
     unencrypted_suffix: _unencrypted
     version: 3.13.3

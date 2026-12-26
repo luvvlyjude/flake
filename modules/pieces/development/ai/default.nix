@@ -3,7 +3,7 @@
   flake.homeModules.ai = {
     imports = [
       self.homeModules.claude
-      self.homeModules.mcp
+      self.homeModules.rules
     ];
   };
 }

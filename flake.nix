@@ -24,20 +24,12 @@
     };
 
     # source only, for claude plugins (see ./modules/pieces/development/ai/claude)
-    ast-grep-agent-skill = {
-      url = "github:ast-grep/agent-skill";
-      flake = false;
-    };
     classifier-dev = {
       url = "github:mrmps/classifier-dev";
       flake = false;
     };
     humanizer = {
       url = "github:blader/humanizer";
-      flake = false;
-    };
-    ponytail = {
-      url = "github:DietrichGebert/ponytail";
       flake = false;
     };
 

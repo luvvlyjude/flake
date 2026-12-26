@@ -15,16 +15,7 @@
 
       toLang = lang: exts: genAttrs exts (_: lang);
 
-      # HM's wrapper breaks the hooks file path, so inline hooks into plugin.json
-      ponytail = pkgs.runCommand "ponytail" { } ''
-        cp -r ${inputs.ponytail} $out
-        chmod -R u+w $out
-        ${getExe pkgs.jq} --slurpfile h ${inputs.ponytail}/hooks/claude-codex-hooks.json \
-          '.hooks = ($h[0].hooks | walk(if type == "string" then sub("^node "; "${getExe pkgs.nodejs} ") else . end))' \
-          ${inputs.ponytail}/.claude-plugin/plugin.json > $out/.claude-plugin/plugin.json
-      '';
-
-      # icons colored like the bash PS1 in ../../../general/bash.nix, plus ponytail's mode badge
+      # icons colored like the bash PS1 in ../../../general/bash.nix
       statusline = pkgs.writeShellApplication {
         name = "claude-statusline";
         runtimeInputs = [ pkgs.jq ];
@@ -42,7 +33,6 @@
           seg 📁 $'\033[1m'"$project"
           seg 📊 "$ctx"
           seg ⏳ "$five"
-          bash ${inputs.ponytail}/hooks/ponytail-statusline.sh
         '';
       };
     in
@@ -55,9 +45,10 @@
         # keep the upstream location instead of the 26.11 XDG default
         configDir = "${config.home.homeDirectory}/.claude";
 
-        # sandbox, permissions and rules are added to this module from the files next to this one
+        # sandbox and permissions are added to this module from the files next to this one
         settings = {
           awaySummaryEnabled = false;
+          disableClaudeAiConnectors = true;
           spinnerTipsEnabled = false;
           syncClaudeAiSkills = false;
 
@@ -74,10 +65,8 @@
         enableMcpIntegration = true;
 
         plugins = {
-          ast-grep = "${inputs.ast-grep-agent-skill}/ast-grep";
           classifier = "${inputs.classifier-dev}/plugins/classifier";
           humanizer = "${inputs.humanizer}";
-          inherit ponytail;
         };
 
         lspServers = {
@@ -102,7 +91,6 @@
         llm-packages.ccusage
 
         # extra utilities
-        pkgs.ast-grep
         pkgs.ripgrep
         pkgs.bubblewrap
         pkgs.socat

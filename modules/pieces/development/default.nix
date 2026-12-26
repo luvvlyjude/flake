@@ -3,6 +3,7 @@
   flake.nixosModules.development = {
     imports = [
       self.nixosModules.git
+      self.nixosModules.mcp
     ];
   };
 
