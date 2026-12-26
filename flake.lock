@@ -420,7 +420,7 @@
     "mcsr-ranked": {
       "flake": false,
       "locked": {
-        "narHash": "sha256-A/1Z2Q4TWwaxv9SMtljsVYlodnafLLmQfsl0OK6atDs=",
+        "narHash": "sha256-FI88VvbENL71RLivtViHq9gs1hPLAXBzYjkhyFI4+iA=",
         "type": "file",
         "url": "https://api.modrinth.com/v2/project/mcsr-ranked/version"
       },
