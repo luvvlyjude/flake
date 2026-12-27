@@ -18,12 +18,56 @@
         enable_uart=1
         gpu_mem=16
       '';
+
+      kernel = pkgs.linux.override {
+        defconfig = "bcm2835_defconfig";
+        autoModules = false;
+        structuredExtraConfig =
+          lib.genAttrs [
+            "MEDIA_SUPPORT"
+            "WLAN"
+            "BT"
+            "STAGING"
+            "INFINIBAND"
+            "KGDB"
+          ] (_: lib.mkForce lib.kernel.no)
+          // lib.genAttrs [
+            # all four cores, the defconfig also targets the single core Pi 1
+            "SMP"
+            "NEON"
+            "KERNEL_MODE_NEON"
+            # systemd
+            "AUTOFS_FS"
+            "CRYPTO_USER_API_HASH"
+            "BLK_DEV_LOOP"
+          ] (_: lib.mkForce lib.kernel.yes)
+          // lib.genAttrs [
+            # firewall
+            "NF_CONNTRACK"
+            "NF_TABLES"
+            "NFT_COMPAT"
+            "NETFILTER_XT_MATCH_CONNTRACK"
+            "NETFILTER_XT_MATCH_PKTTYPE"
+            "NETFILTER_XT_TARGET_LOG"
+            "IP_NF_IPTABLES"
+            "IP_NF_MATCH_RPFILTER"
+            "IP_NF_TARGET_REJECT"
+            "IP6_NF_IPTABLES"
+            "IP6_NF_MATCH_RPFILTER"
+            "IP6_NF_TARGET_REJECT"
+          ] (_: lib.kernel.module);
+      };
     in
     {
       imports = [ "${modulesPath}/installer/sd-card/sd-image.nix" ];
 
       boot = {
+        kernelPackages = pkgs.linuxPackagesFor kernel;
         kernelParams = [ "console=tty0" ];
+        initrd = {
+          includeDefaultModules = false;
+          systemd.tpm2.enable = false;
+        };
 
         loader = {
           grub.enable = false;
@@ -31,7 +75,10 @@
         };
       };
 
-      hardware.enableRedistributableFirmware = lib.mkForce false;
+      hardware = {
+        enableAllHardware = lib.mkForce false;
+        enableRedistributableFirmware = lib.mkForce false;
+      };
 
       fileSystems."/".options = [ "noatime" ];
 
