@@ -47,6 +47,10 @@ in
         # ];
 
         on-graphics-initialized = [
+          # restart services that died with the last session
+          (exec {
+            shell = "systemctl --user reset-failed swaync swayidle; systemctl --user restart swaync swayidle";
+          })
           # jay never stops graphical-session.target, so a systemd foot server outlives logout
           (exec [
             "foot"
