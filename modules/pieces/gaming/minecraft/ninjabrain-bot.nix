@@ -40,7 +40,7 @@
           <entry key="settings_version" value="3"/>
           <entry key="show_angle_updates" value="true"/>
           <entry key="sigma_boat" value="7.0E-4"/>
-          <entry key="size" value="1"/>
+          <entry key="size" value="0"/>
           <entry key="stronghold_display_type" value="2"/>
           <entry key="translucent" value="false"/>
           <entry key="use_precise_angle" value="true"/>
