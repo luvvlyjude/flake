@@ -23,42 +23,46 @@
         # a flake's nixConfig would otherwise prompt mid-build to add caches
         accept-flake-config = false;
 
-        # on 11/12/2026 at nixpkgs d4f25a3 these caches scored (misses trickle down):
+        # on 12/27/2026 at nixpkgs 23bf328 these caches scored (misses trickle down):
         # cache:                    hits:   rate:
-        # cache.nixos.org           1843    86.0%
-        # cache.numtide.com         12      0.6%
-        # nix-community.cachix.org  13      0.6%
+        # cache.nixos.org           1945    82.0%
+        # cache.numtide.com         37      1.6%
+        # nix-community.cachix.org  21      0.9%
         # cache.nixos-cuda.org      18      0.8%
         #
-        # total hits:               1886    88.0%
-        # total misses:             256     12.0%
-        # total requests:           2142    100.0%
+        # total hits:               2021    85.2%
+        # total misses:             351     14.8%
+        # total requests:           2372    100.0%
         #
         # imap index from 1 and append priority string so order applies priority order
         substituters = lib.mkForce (
           lib.imap (i: url: "${url}?priority=${toString i}") [
             # official nixpkgs cache (included by default but i set it manually here with mkForce):
-            # response times: (2nd) ~66ms
-            # parallel speed: (3rd) ~116 MB/s nar, 38 MB/s wire
-            # overall cache hits: (1st) 86.0% 1843/2142
+            # response times: (1st) ~14ms
+            # parallel speed: (2nd) ~179 MB/s nar, 47 MB/s wire
+            # overall cache hits: (1st) 82.0% 1945/2372
+            # paths no other cache has: 75
             "https://cache.nixos.org"
 
             # numtide cache (for llm-agents input):
-            # response times: (1st) ~22ms
-            # parallel speed: (1st) ~179 MB/s nar, 52 MB/s wire
-            # overall cache hits: (3rd) 58.9% 1261/2142
+            # response times: (2nd) ~20ms
+            # parallel speed: (1st) ~190 MB/s nar, 66 MB/s wire
+            # overall cache hits: (2nd) 78.0% 1850/2372
+            # paths no other cache has: 18
             "https://cache.numtide.com"
 
             # nix-community cache:
-            # response times: (3rd) ~109ms
-            # parallel speed: (2nd) ~120 MB/s nar, 36 MB/s wire
-            # overall cache hits: (4th) 1.5% 32/2142
+            # response times: (3rd) ~112ms
+            # parallel speed: (3rd) ~97 MB/s nar, 43 MB/s wire
+            # overall cache hits: (4th) 2.3% 54/2372
+            # paths no other cache has: 15
             "https://nix-community.cachix.org"
 
             # nixos-cuda cache (because i have nixpkgs.config.cudaSupport enabled)
-            # response times: (4th) ~185ms
-            # parallel speed: (4th) ~14 MB/s nar, 14 MB/s wire
-            # overall cache hits: (2nd) 59.7% 1278/2142
+            # response times: (4th) ~196ms
+            # parallel speed: (4th) ~8 MB/s nar, 8 MB/s wire
+            # overall cache hits: (3rd) 75.0% 1778/2372
+            # paths no other cache has: 18
             "https://cache.nixos-cuda.org"
           ]
         );
