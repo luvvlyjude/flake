@@ -2,6 +2,8 @@
   flake.nixosModules.luvvlyPcConfiguration = { pkgs, ... }: {
     boot.kernelPackages = pkgs.linuxPackages_latest;
 
+    networking.hosts."192.168.1.47" = [ "luvvly-pi" ];
+
     services.smartd = {
       enable = true;
       # 7s ERC: bcachefs rebuilds from parity instead of stalling on a bad sector
