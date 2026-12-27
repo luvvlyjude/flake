@@ -5,12 +5,12 @@
     xdg.mimeApps.defaultApplications = {
       "audio/aac" = "vlc.desktop";
       "audio/flac" = "vlc.desktop";
-      "audio/mp3" = "vlc.desktop";
-      "audio/wav" = "vlc.desktop";
+      "audio/mpeg" = "vlc.desktop";
+      "audio/vnd.wave" = "vlc.desktop";
 
-      "video/avi" = "vlc.desktop";
-      "video/mkv" = "vlc.desktop";
+      "video/matroska" = "vlc.desktop";
       "video/mp4" = "vlc.desktop";
+      "video/vnd.avi" = "vlc.desktop";
     };
   };
 }
