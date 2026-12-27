@@ -63,6 +63,7 @@ in
           any = [
             { app-id = "waywall"; }
             { app-id = "com.gabm.satty"; }
+            { x-class = "steam"; }
           ];
         };
         action = moveToWorkspace "1";
