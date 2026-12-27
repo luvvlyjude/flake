@@ -7,11 +7,7 @@
       ...
     }:
     let
-      mcsrPkgs = inputs.mcsr-nixos.packages.${pkgs.stdenv.hostPlatform.system};
-
-      # autoPatchelf corrupts native-image so the install check segfaults; only java is used
-      # https://github.com/NixOS/nixpkgs/pull/578694
-      graalvm = mcsrPkgs.graalvm-21.overrideAttrs { doInstallCheck = false; };
+      graalvm = inputs.mcsr-nixos.packages.${pkgs.stdenv.hostPlatform.system}.graalvm-21;
     in
     {
       programs.prismlauncher = {
