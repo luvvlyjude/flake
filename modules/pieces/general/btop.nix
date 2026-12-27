@@ -1,8 +1,7 @@
 {
-  flake.homeModules.btop = { pkgs, ... }: {
+  flake.homeModules.btop = {
     programs.btop = {
       enable = true;
-      package = pkgs.btop-cuda;
       settings = {
         disks_filter = "exclude=/boot";
         shown_boxes = "cpu proc mem";
