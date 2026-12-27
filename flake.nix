@@ -38,8 +38,12 @@
         crane.follows = "crane";
         rust-overlay.follows = "rust-overlay";
         treefmt-nix.follows = "treefmt-nix";
+        flake-parts.follows = "flake-parts";
         # only used by its devshell
         charon.follows = "";
+        # dont need these either
+        flake-compat.follows = "";
+        nix-github-actions.follows = "";
       };
     };
 
@@ -79,6 +83,7 @@
     llm-agents = {
       url = "github:numtide/llm-agents.nix";
       # omitting nixpkgs follows costs a second nixpkgs evaluation but guarantees binary cache hits
+      inputs.flake-parts.follows = "flake-parts";
       inputs.systems.follows = "systems";
     };
 
@@ -89,7 +94,11 @@
 
     nixcraft = {
       url = "github:loystonpais/nixcraft";
-      inputs.nixpkgs.follows = "nixpkgs";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        flake-parts.follows = "flake-parts";
+        import-tree.follows = "import-tree";
+      };
     };
 
     rust-overlay = {
