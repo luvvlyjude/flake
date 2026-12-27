@@ -3,6 +3,11 @@
     options.luvvly.username = lib.mkOption { type = lib.types.str; };
 
     config = {
+      services.openssh.settings = {
+        PasswordAuthentication = false;
+        KbdInteractiveAuthentication = false;
+      };
+
       users = {
         mutableUsers = false;
 
