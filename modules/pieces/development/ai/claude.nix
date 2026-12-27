@@ -4,20 +4,15 @@
     {
       config,
       lib,
-      osConfig,
       pkgs,
       sandboxed,
       ...
     }:
     let
-      inherit (lib) genAttrs getExe getExe';
+      inherit (lib) getExe;
       llm-packages = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system};
 
-      configDir = "${config.home.homeDirectory}/.claude";
-
-      toLang = lang: exts: genAttrs exts (_: lang);
-
-      # icons colored like the bash PS1 in ../../../general/bash.nix
+      # icons colored like the bash PS1 in ../../general/bash.nix
       statusline = pkgs.writeShellApplication {
         name = "claude-statusline";
         runtimeInputs = [ pkgs.jq ];
@@ -41,13 +36,14 @@
     {
       programs.claude-code = {
         enable = true;
-        package = sandboxed llm-packages.claude-code [
-          "--allow ${configDir}"
-          "--allow-file ${configDir}.json"
-          "--read-file ${osConfig.sops.secrets."context7/api-key".path}"
-        ];
+        package = sandboxed llm-packages.claude-code {
+          flags = [
+            "--allow ~/.claude"
+            "--allow-file ~/.claude.json"
+          ];
+        };
         # keep the upstream location instead of the 26.11 XDG default
-        inherit configDir;
+        configDir = "${config.home.homeDirectory}/.claude";
 
         settings = {
           awaySummaryEnabled = false;
@@ -82,30 +78,6 @@
           classifier = "${inputs.classifier-dev}/plugins/classifier";
           humanizer = "${inputs.humanizer}";
         };
-
-        lspServers = {
-          clangd = {
-            command = getExe' pkgs.clang-tools "clangd";
-            extensionToLanguage = toLang "cpp" [
-              ".cc"
-              ".cpp"
-              ".h"
-              ".hpp"
-            ];
-          };
-
-          nixd = {
-            command = getExe pkgs.nixd;
-            extensionToLanguage = toLang "nix" [ ".nix" ];
-          };
-        };
       };
-
-      home.packages = [
-        llm-packages.ccusage
-
-        # extra utilities
-        pkgs.ripgrep
-      ];
     };
 }

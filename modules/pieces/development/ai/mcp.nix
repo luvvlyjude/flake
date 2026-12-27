@@ -20,7 +20,7 @@
       inherit (lib) getExe;
     in
     {
-      # enabled in claude with `enableMcpIntegration`.
+      # enabled per agent with `enableMcpIntegration`
       programs.mcp = {
         enable = true;
 
