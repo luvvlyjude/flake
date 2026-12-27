@@ -11,6 +11,7 @@
     imports = [
       self.homeModules.ai
       self.homeModules.gh
+      self.homeModules.lsp
       self.homeModules.neovim
       self.homeModules.vscodium
       self.homeModules.zed

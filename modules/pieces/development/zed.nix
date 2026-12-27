@@ -3,15 +3,11 @@
     {
       config,
       lib,
-      osConfig,
       pkgs,
       ...
     }:
     let
-      inherit (lib) getExe getExe';
-
-      # nixd option completion for NixOS and home-manager options
-      flakeOptions = "(builtins.getFlake \"${osConfig.programs.nh.flake}\").nixosConfigurations.${osConfig.networking.hostName}.options";
+      inherit (lib) getExe;
     in
     {
       programs.zed-editor = {
@@ -22,8 +18,11 @@
         mutableUserSettings = false;
 
         extensions = [
+          "basher"
           "dark-oled"
+          "lua"
           "nix"
+          "toml"
         ];
 
         userKeymaps = [
@@ -44,7 +43,9 @@
         userSettings = {
           base_keymap = "VSCode";
           vim_mode = true;
+          vim.use_smartcase_find = true;
           middle_click_paste = false;
+          autosave = "on_focus_change";
 
           theme = "Dark OLED";
           theme_overrides."Dark OLED" = {
@@ -66,7 +67,14 @@
           vertical_scroll_margin = 10;
           wrap_guides = [ 100 ];
 
+          diagnostics.inline.enabled = true;
           diff_view_style = "unified";
+          sticky_scroll.enabled = true;
+
+          tabs = {
+            file_icons = true;
+            git_status = true;
+          };
 
           agent = {
             dock = "left";
@@ -92,6 +100,19 @@
               wrap_guides = [ 80 ];
             };
 
+            Lua = {
+              formatter.external = {
+                command = getExe pkgs.stylua;
+                arguments = [
+                  "--search-parent-directories"
+                  "--stdin-filepath"
+                  "{buffer_path}"
+                  "-"
+                ];
+              };
+              format_on_save = "on";
+            };
+
             Nix = {
               formatter.external = {
                 command = getExe pkgs.nixfmt;
@@ -105,27 +126,12 @@
               tab_size = 2;
               wrap_guides = [ 100 ];
             };
-          };
 
-          lsp = {
-            clangd.binary.path = getExe' pkgs.clang-tools "clangd";
-
-            nixd = {
-              binary.path = getExe pkgs.nixd;
-              settings = {
-                nixpkgs.expr = "import <nixpkgs> {}";
-                formatting.command = [ (getExe pkgs.nixfmt) ];
-                options = {
-                  nixos = {
-                    expr = flakeOptions;
-                  };
-
-                  home-manager = {
-                    expr = "${flakeOptions}.home-manager.users.type.getSubOptions []";
-                  };
-                };
-              };
-            };
+            Python.language_servers = [
+              "ty"
+              "!basedpyright"
+              "..."
+            ];
           };
 
           title_bar = {
@@ -137,7 +143,7 @@
             delay_ms = 750;
           };
 
-          show_edit_predictions = true;
+          edit_predictions.provider = "none";
 
           telemetry = {
             diagnostics = false;
