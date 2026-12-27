@@ -3,8 +3,6 @@
     options.luvvly.username = lib.mkOption { type = lib.types.str; };
 
     config = {
-      sops.secrets."passwords/${config.luvvly.username}".neededForUsers = true;
-
       users = {
         mutableUsers = false;
 
@@ -14,7 +12,6 @@
           ${config.luvvly.username} = {
             isNormalUser = true;
             uid = 1000;
-            hashedPasswordFile = config.sops.secrets."passwords/${config.luvvly.username}".path;
 
             extraGroups = [
               "wheel"

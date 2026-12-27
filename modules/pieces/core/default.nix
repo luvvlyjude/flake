@@ -2,11 +2,9 @@
 {
   flake.nixosModules.core = {
     imports = [
-      self.nixosModules.home-manager
       self.nixosModules.localization
       self.nixosModules.nix
       self.nixosModules.tty
-      self.nixosModules.privates
       self.nixosModules.users
     ];
 

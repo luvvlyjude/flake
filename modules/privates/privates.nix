@@ -4,7 +4,7 @@ let
   luvvly-pc = "age1tgue6pmlg4j69h6kju5xkmjac4twpfkrfvxkwlkarrkz9hg5nd0q38rrwm";
 in
 {
-  flake.nixosModules.privates = { pkgs, ... }: {
+  flake.nixosModules.privates = { config, pkgs, ... }: {
     imports = [ inputs.sops-nix.nixosModules.sops ];
 
     sops = {
@@ -16,7 +16,12 @@ in
         sshKeyPaths = [ ];
       };
       gnupg.sshKeyPaths = [ ];
+
+      secrets."passwords/${config.luvvly.username}".neededForUsers = true;
     };
+
+    users.users.${config.luvvly.username}.hashedPasswordFile =
+      config.sops.secrets."passwords/${config.luvvly.username}".path;
 
     environment = {
       systemPackages = [
