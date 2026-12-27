@@ -328,22 +328,6 @@
         "type": "github"
       }
     },
-    "ktrompfl": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1798316472,
-        "narHash": "sha256-4BFnLgeX63RsPuzCrr0dFL6+rjSBdeE1+/6szlH7Lfk=",
-        "owner": "Ktrompfl",
-        "repo": "nix-config",
-        "rev": "a088d8a6efb47c12d588ffc2eeed9a16032636ed",
-        "type": "github"
-      },
-      "original": {
-        "owner": "Ktrompfl",
-        "repo": "nix-config",
-        "type": "github"
-      }
-    },
     "llm-agents": {
       "inputs": {
         "bun2nix": "bun2nix",
@@ -536,7 +520,6 @@
         "jay": "jay",
         "jay-screenshot": "jay-screenshot",
         "jay-tray-item": "jay-tray-item",
-        "ktrompfl": "ktrompfl",
         "llm-agents": "llm-agents",
         "mcsr-meta": "mcsr-meta",
         "mcsr-nixos": "mcsr-nixos",

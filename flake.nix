@@ -21,12 +21,6 @@
       flake = false;
     };
 
-    # source only, for pkgs/ninjabrain-box (see ./overlays)
-    ktrompfl = {
-      url = "github:Ktrompfl/nix-config";
-      flake = false;
-    };
-
     # source only, for claude plugins (see ./modules/pieces/development/ai/claude)
     classifier-dev = {
       url = "github:mrmps/classifier-dev";
