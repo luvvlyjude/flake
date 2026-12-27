@@ -1,10 +1,5 @@
-{ inputs, ... }:
 {
   flake.nixosModules.nix = { lib, ... }: {
-    imports = [
-      inputs.nixpkgs.nixosModules.readOnlyPkgs
-    ];
-
     nix = {
       gc = {
         automatic = true;

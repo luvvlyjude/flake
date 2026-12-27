@@ -1,12 +1,14 @@
 {
   config,
-  lib,
   inputs,
+  lib,
+  self,
   withSystem,
   ...
 }:
 let
   inherit (lib) mkOption types;
+  systems = import ../../systems/systems.nix;
 in
 {
   options.luvvly.places = mkOption {
@@ -26,10 +28,15 @@ in
   config = {
     flake.nixosConfigurations = lib.mapAttrs (
       hostName: host:
+      let
+        entry = systems.${host.system};
+      in
       withSystem host.system (
         { pkgs, ... }:
-        inputs.nixpkgs.lib.nixosSystem {
+        inputs.${entry.nixpkgs}.lib.nixosSystem {
           modules = [
+            inputs.${entry.nixpkgs}.nixosModules.readOnlyPkgs
+
             {
               nixpkgs.pkgs = pkgs;
               luvvly.username = host.username;
@@ -39,7 +46,9 @@ in
 
             # import nixosModules list
             { imports = host.nixosModules; }
-            # import homeModules list
+          ]
+          ++ lib.optionals (host.homeModules != [ ]) [
+            self.nixosModules.home-manager
             { home-manager.users.${host.username}.imports = host.homeModules; }
           ];
         }

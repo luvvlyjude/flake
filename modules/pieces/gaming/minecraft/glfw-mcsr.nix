@@ -1,5 +1,6 @@
 # After editing this file, test with: nix build .#glfw-mcsr --rebuild
 # The output is fixed by its hash, so a plain build reuses the old result and skips your edit
+{ lib, ... }:
 {
   flake.overlays.glfw-mcsr = final: _prev: {
     glfw-mcsr = final.callPackage (
@@ -283,6 +284,8 @@
   perSystem =
     { pkgs, ... }:
     {
-      packages.glfw-mcsr = pkgs.glfw-mcsr;
+      packages = lib.optionalAttrs (lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.glfw-mcsr) {
+        inherit (pkgs) glfw-mcsr;
+      };
     };
 }

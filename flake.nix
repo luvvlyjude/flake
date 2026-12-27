@@ -3,7 +3,11 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    systems.url = "github:nix-systems/x86_64-linux";
+    nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-26.11";
+    systems = {
+      url = "path:./systems";
+      flake = false;
+    };
 
     crane.url = "github:ipetkov/crane";
 
@@ -75,10 +79,14 @@
     jay-tray-item = {
       url = "github:luvvlyjude/jay-tray-item";
       inputs.nixpkgs.follows = "nixpkgs";
+      inputs.systems.follows = "systems";
     };
 
-    # omitting follows costs a second nixpkgs evaluation but guarantees binary cache hits
-    llm-agents.url = "github:numtide/llm-agents.nix";
+    llm-agents = {
+      url = "github:numtide/llm-agents.nix";
+      # omitting nixpkgs follows costs a second nixpkgs evaluation but guarantees binary cache hits
+      inputs.systems.follows = "systems";
+    };
 
     mcsr-nixos = {
       url = "github:luvvlyjude/mcsr-nixos/saves-manager";
