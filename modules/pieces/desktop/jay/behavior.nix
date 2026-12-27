@@ -70,7 +70,11 @@ in
 
         drm-devices = [
           {
-            match.syspath = "/sys/devices/pci0000:00/0000:00:03.1/0000:09:00.0";
+            # RTX 2070 Super (10de:1e84)
+            match = {
+              pci-vendor = 4318;
+              pci-model = 7812;
+            };
             direct-scanout = true; # client -> monitor, inactive while compositing; whenever a software cursor is visible
           }
         ];
