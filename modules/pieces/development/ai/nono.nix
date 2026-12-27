@@ -4,7 +4,6 @@
     {
       config,
       lib,
-      osConfig,
       pkgs,
       ...
     }:
@@ -55,8 +54,7 @@
               --read ~/mcsr \
               --read ~/Pictures/Screenshots \
               --read ${config.xdg.configHome}/git \
-              --read-file ${osConfig.sops.templates.git-identity.path} \
-              --read-file ${osConfig.sops.secrets."context7/api-key".path} \
+              --read /run/shared-secrets \
               --read /etc \
               --read /nix \
               --read /run/current-system \

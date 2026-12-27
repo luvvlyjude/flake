@@ -3,16 +3,16 @@
   flake.nixosModules.mcp =
     { config, ... }:
     {
-      sops.secrets."context7/api-key".owner = config.luvvly.username;
+      sops.secrets."context7/api-key".restartUnits = [ "systemd-tmpfiles-resetup.service" ];
+      luvvly.sharedSecrets.context7-api-key = config.sops.secrets."context7/api-key".path;
 
-      # home half needs the sops secret above, so it comes with this module
+      # home half needs the shared secret above, so it comes with this module
       home-manager.sharedModules = [ self.homeModules.mcp ];
     };
 
   flake.homeModules.mcp =
     {
       lib,
-      osConfig,
       pkgs,
       ...
     }:
@@ -27,7 +27,7 @@
         servers = {
           context7 = {
             command = getExe pkgs.context7-mcp;
-            env.CONTEXT7_API_KEY.file = osConfig.sops.secrets."context7/api-key".path;
+            env.CONTEXT7_API_KEY.file = "/run/shared-secrets/context7-api-key";
           };
 
           nixos.command = getExe pkgs.mcp-nixos;
