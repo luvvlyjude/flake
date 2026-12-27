@@ -13,36 +13,53 @@
       gib = "w:3, p:Gi, hide_unit, pad_with:''";
       mbit = "w:2, prefix:M, unit:b";
 
-      mouse =
-        pkgs.writers.writePython3Bin "mouse"
-          {
-            libraries = [ pkgs.python3Packages.openrazer ];
-          }
-          ''
-            import json
+      # mouse battery, read every minute or on replug
+      mouse = pkgs.writers.writePython3Bin "mouse" { } ''
+        import json
+        import time
+        from pathlib import Path
 
-            from openrazer.client import DaemonNotFound, DeviceManager
+        DRIVER = Path("/sys/bus/hid/drivers/razermouse")
 
 
+        def read(path):
             try:
-                devices = DeviceManager().devices
-            except DaemonNotFound:
-                devices = []
+                return int(path.read_text())
+            except (OSError, ValueError):
+                return 0
 
-            # empty text hides the block when the mouse is unplugged
-            status = {"text": ""}
-            for device in devices:
-                if device.has("battery"):
-                    charging = device.is_charging
+
+        start = time.monotonic()
+        previous = None
+        while True:
+            # prefer the cable (007C) over the dongle (007D)
+            device = min(DRIVER.glob("*/charge_level"), default=None)
+            now = time.monotonic()
+
+            if device != previous:
+                previous = device
+                changed = now
+                due = now
+                if device is None:
+                    # hide the block
+                    print(json.dumps({"text": ""}), flush=True)
+
+            if device is not None and now >= due:
+                level = read(device)
+                # 0 means asleep
+                due = now + (0 if not level and now - changed < 15 else 60)
+                if level:
+                    charging = read(device.with_name("charge_status"))
                     status = {
                         "icon": "mouse_charging" if charging else "mouse",
                         "state": "Good" if charging else "Idle",
-                        "text": f"{device.battery_level}%",
+                        "text": f"{level * 100 // 255}%",
                     }
-                    break
+                    print(json.dumps(status), flush=True)
 
-            print(json.dumps(status))
-          '';
+            # stay in step with the rest of the bar
+            time.sleep(5 - (time.monotonic() - start) % 5)
+      '';
     in
     {
       programs.i3status-rust = {
@@ -138,7 +155,7 @@
                 format = "$icon$text";
                 hide_when_empty = true;
                 json = true;
-                interval = 5;
+                persistent = true;
               }
               {
                 block = "sound";
