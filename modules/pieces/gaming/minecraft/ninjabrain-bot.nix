@@ -50,7 +50,7 @@
     in
     {
       home.packages = [
-        (pkgs.ninjabrain-bot.override { jre = pkgs.temurin-bin-17; })
+        pkgs.ninjabrain-bot
         pkgs.ninjabrain-box
       ];
 
