@@ -1,6 +1,6 @@
 {
   flake.homeModules.jay.wayland.windowManager.jay.settings = {
-    cursor-size = 32;
+    cursor-size = 36;
 
     theme = {
       font = "monospace 10";

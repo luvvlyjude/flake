@@ -8,9 +8,18 @@
     };
   };
 
-  flake.homeModules.theming = {
-    dconf.settings."org/gnome/desktop/interface" = {
-      color-scheme = "prefer-dark";
+  flake.homeModules.theming =
+    { pkgs, ... }:
+    {
+      home.pointerCursor = {
+        enable = true;
+        package = pkgs.adwaita-icon-theme;
+        name = "Adwaita";
+        size = 36;
+      };
+
+      dconf.settings."org/gnome/desktop/interface" = {
+        color-scheme = "prefer-dark";
+      };
     };
-  };
 }

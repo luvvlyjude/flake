@@ -54,6 +54,17 @@
         pkgs.ninjabrain-box
       ];
 
+      # java ignores Xft.dpi and needs libxcursor for themed cursors
+      # only the launcher, waywall runs its own xwayland
+      xdg.desktopEntries.ninjabrain-bot = {
+        name = "Ninjabrain Bot";
+        exec = "env LD_LIBRARY_PATH=${
+          lib.makeLibraryPath [ pkgs.libxcursor ]
+        } GDK_SCALE=2 XCURSOR_SIZE=72 ninjabrain-bot";
+        icon = "ninjabrain-bot";
+        categories = [ "Game" ];
+      };
+
       # home.file = {
       #   ".config/ninjabrain-box/config.toml" = {
       #     text = pkgs.writers.writeTOML "ninjabrain-box.toml" {
