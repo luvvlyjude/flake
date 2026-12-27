@@ -33,6 +33,8 @@
 
       hardware.enableRedistributableFirmware = lib.mkForce false;
 
+      fileSystems."/".options = [ "noatime" ];
+
       sdImage = {
         populateFirmwareCommands = ''
           cp ${firmware}/{bootcode.bin,fixup*.dat,start*.elf} firmware/

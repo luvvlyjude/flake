@@ -9,7 +9,6 @@
       self.nixosModules.luvvlyPiConfiguration
       self.nixosModules.luvvlyPiHardware
       self.nixosModules.core
-      self.nixosModules.nh
     ];
 
     homeModules = [ ];
