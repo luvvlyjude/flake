@@ -27,6 +27,7 @@
       self.homeModules.theming
       self.homeModules.vlc
       self.homeModules.wev
+      self.homeModules.wl-clipboard
       self.homeModules.xdg
     ];
   };
