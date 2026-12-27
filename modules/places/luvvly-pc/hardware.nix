@@ -1,14 +1,17 @@
 { inputs, ... }:
 {
+  flake.overlays.bcachefs-tools = inputs.bcachefs-tools.overlays.default;
+
   flake.nixosModules.luvvlyPcHardware =
     {
       config,
+      pkgs,
       ...
     }:
     {
-      imports = [ inputs.bcachefs-tools.nixosModules.default ];
-
       boot = {
+        bcachefs.package = pkgs.bcachefsPackages.bcachefs-tools;
+
         initrd.availableKernelModules = [
           "nvme"
           "xhci_pci"
