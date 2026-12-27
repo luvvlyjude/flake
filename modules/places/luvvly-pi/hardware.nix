@@ -37,7 +37,7 @@
 
       sdImage = {
         populateFirmwareCommands = ''
-          cp ${firmware}/{bootcode.bin,fixup*.dat,start*.elf} firmware/
+          cp ${firmware}/{bootcode.bin,fixup*.dat,start*.elf,bcm2709-rpi-2-b.dtb} firmware/
           cp ${pkgs.ubootRaspberryPi2}/u-boot.bin firmware/u-boot.bin
           cp ${configTxt} firmware/config.txt
         '';
