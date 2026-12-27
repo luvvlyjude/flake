@@ -4,14 +4,16 @@
     {
       config,
       lib,
+      osConfig,
       pkgs,
+      sandboxed,
       ...
     }:
     let
       inherit (lib) genAttrs getExe getExe';
       llm-packages = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system};
 
-      workspace = "${config.xdg.stateHome}/claude/workspace";
+      configDir = "${config.home.homeDirectory}/.claude";
 
       toLang = lang: exts: genAttrs exts (_: lang);
 
@@ -37,22 +39,34 @@
       };
     in
     {
-      systemd.user.tmpfiles.rules = [ "d ${workspace} 0700 - - 7d" ];
-
       programs.claude-code = {
         enable = true;
-        package = llm-packages.claude-code;
+        package = sandboxed llm-packages.claude-code [
+          "--allow ${configDir}"
+          "--allow-file ${configDir}.json"
+          "--read-file ${osConfig.sops.secrets."context7/api-key".path}"
+        ];
         # keep the upstream location instead of the 26.11 XDG default
-        configDir = "${config.home.homeDirectory}/.claude";
+        inherit configDir;
 
-        # sandbox and permissions are added to this module from the files next to this one
         settings = {
           awaySummaryEnabled = false;
           disableClaudeAiConnectors = true;
+          permissions = {
+            # nono is the guard
+            defaultMode = "bypassPermissions";
+            deny = [
+              "Bash(git commit *)"
+              "Bash(git -C * commit *)"
+              "Bash(git push *)"
+              "Bash(git -C * push *)"
+              "Bash(nh *)"
+              "Bash(nixos-rebuild *)"
+            ];
+          };
+          skipDangerousModePermissionPrompt = true;
           spinnerTipsEnabled = false;
           syncClaudeAiSkills = false;
-
-          env.TMPDIR = workspace;
 
           statusLine = {
             type = "command";
@@ -92,8 +106,6 @@
 
         # extra utilities
         pkgs.ripgrep
-        pkgs.bubblewrap
-        pkgs.socat
       ];
     };
 }

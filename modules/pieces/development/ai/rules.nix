@@ -1,7 +1,6 @@
 {
   flake.homeModules.rules =
     let
-      # shared by every agent, so keep it free of agent-specific tools and paths
       rules = ''
         - I have ADHD: lead with the answer, keep it short, and use bullets or numbered steps.
         - Have opinions. Recommend something, say why, and push back when I'm wrong.
