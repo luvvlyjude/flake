@@ -6,8 +6,15 @@
     programs.steam = {
       enable = true;
 
-      # xwayland runs at 2x, so double the normal 36
-      package = pkgs.steam.override { extraEnv.XCURSOR_SIZE = 72; };
+      package = pkgs.steam.override {
+        extraEnv = {
+          # xwayland runs at 2x, so double the normal 36
+          XCURSOR_SIZE = 72;
+
+          # stop steam pausing shader workers over jay's fake io wait
+          FOSSILIZE_DISABLE_RATE_LIMITER = 1;
+        };
+      };
 
       extraCompatPackages = [ pkgs.proton-ge-bin ];
 
