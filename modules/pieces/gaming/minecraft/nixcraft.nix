@@ -8,7 +8,7 @@
       ...
     }:
     let
-      screenshotsDir = "${config.home.homeDirectory}/Pictures/Screenshots/Minecraft";
+      screenshotsDir = "${config.xdg.userDirs.extraConfig.SCREENSHOTS}/Minecraft";
 
       # fetch legal mods by modid for a minecraft version
       mkMcsrMods =
