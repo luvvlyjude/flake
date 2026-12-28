@@ -92,19 +92,47 @@
         };
       };
 
-      hardware = {
-        enableAllHardware = lib.mkForce false;
-        enableRedistributableFirmware = lib.mkForce false;
-      };
+      hardware.enableAllHardware = lib.mkForce false;
 
-      fileSystems."/".options = [
-        "noatime"
-        "commit=30"
-      ];
+      fileSystems = {
+        "/" = lib.mkForce {
+          device = "none";
+          fsType = "tmpfs";
+          options = [
+            "size=256M"
+            "mode=755"
+          ];
+        };
+
+        "/persist" = {
+          device = "/dev/disk/by-label/NIXOS_SD";
+          fsType = "ext4";
+          neededForBoot = true;
+          options = [
+            "noatime"
+            "commit=30"
+          ];
+        };
+
+        "/nix" = {
+          device = "/persist/nix";
+          fsType = "none";
+          options = [ "bind" ];
+        };
+
+        "/boot" = {
+          device = "/persist/boot";
+          fsType = "none";
+          options = [ "bind" ];
+        };
+      };
 
       systemd.settings.Manager.RuntimeWatchdogSec = "30s";
 
       sdImage = {
+        expandOnBoot = false;
+        nixPathRegistrationFile = "/persist/nix-path-registration";
+
         populateFirmwareCommands = ''
           cp ${firmware}/{bootcode.bin,fixup*.dat,start*.elf,bcm2709-rpi-2-b.dtb} firmware/
           cp ${pkgs.ubootRaspberryPi2}/u-boot.bin firmware/u-boot.bin

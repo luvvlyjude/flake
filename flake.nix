@@ -101,6 +101,8 @@
       };
     };
 
+    preservation.url = "github:nix-community/preservation";
+
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
