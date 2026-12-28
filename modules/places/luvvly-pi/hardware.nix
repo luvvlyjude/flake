@@ -36,23 +36,19 @@
             "DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT"
           ] (_: lib.mkForce lib.kernel.no)
           // lib.genAttrs [
-            # all four cores, the defconfig also targets the single core Pi 1
             "SMP"
             "NEON"
             "KERNEL_MODE_NEON"
-            # systemd
             "AUTOFS_FS"
             "CRYPTO_USER_API_HASH"
             "BLK_DEV_LOOP"
             "SECURITY"
             "SECURITY_LANDLOCK"
             "SECURITY_YAMA"
-            # speed over size and build time
             "CC_OPTIMIZE_FOR_PERFORMANCE"
             "DEBUG_INFO_NONE"
           ] (_: lib.mkForce lib.kernel.yes)
           // lib.genAttrs [
-            # firewall
             "NF_CONNTRACK"
             "NF_TABLES"
             "NFT_COMPAT"
@@ -65,7 +61,6 @@
             "IP6_NF_IPTABLES"
             "IP6_NF_MATCH_RPFILTER"
             "IP6_NF_TARGET_REJECT"
-            # tailscale
             "TUN"
             "NFT_NAT"
             "NFT_MASQ"
@@ -73,7 +68,6 @@
             "NETFILTER_XT_MARK"
             "NETFILTER_XT_CONNMARK"
             "NETFILTER_XT_TARGET_MASQUERADE"
-            # default network queue
             "NET_SCH_FQ_CODEL"
           ] (_: lib.kernel.module);
       };
@@ -83,7 +77,10 @@
 
       boot = {
         kernelPackages = pkgs.linuxPackagesFor kernel;
-        kernelParams = [ "console=tty0" ];
+        kernelParams = [
+          "console=tty0"
+          "cpufreq.default_governor=performance"
+        ];
         initrd = {
           includeDefaultModules = false;
           systemd.tpm2.enable = false;
@@ -100,9 +97,11 @@
         enableRedistributableFirmware = lib.mkForce false;
       };
 
-      fileSystems."/".options = [ "noatime" ];
+      fileSystems."/".options = [
+        "noatime"
+        "commit=30"
+      ];
 
-      # reboot if the pi freezes
       systemd.settings.Manager.RuntimeWatchdogSec = "30s";
 
       sdImage = {
