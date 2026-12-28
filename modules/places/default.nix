@@ -19,7 +19,10 @@ in
           stateVersion = mkOption { type = types.str; };
           system = mkOption { type = types.str; };
           nixosModules = mkOption { type = types.listOf types.deferredModule; };
-          homeModules = mkOption { type = types.listOf types.deferredModule; };
+          homeModules = mkOption {
+            type = types.listOf types.deferredModule;
+            default = [ ];
+          };
         };
       }
     );
@@ -43,10 +46,8 @@ in
               networking.hostName = hostName;
               system.stateVersion = host.stateVersion;
             }
-
-            # import nixosModules list
-            { imports = host.nixosModules; }
           ]
+          ++ host.nixosModules
           ++ lib.optionals (host.homeModules != [ ]) [
             self.nixosModules.home-manager
             { home-manager.users.${host.username}.imports = host.homeModules; }

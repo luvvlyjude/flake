@@ -11,7 +11,5 @@
       self.nixosModules.core
       self.nixosModules.impermanence
     ];
-
-    homeModules = [ ];
   };
 }
