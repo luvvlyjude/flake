@@ -1,17 +1,20 @@
 {
   flake.nixosModules.steam = { pkgs, ... }: {
-    # lets proton use the kernel's windows thread sync
+    # faster windows thread sync in proton
     boot.kernelModules = [ "ntsync" ];
 
     programs.steam = {
       enable = true;
 
       package = pkgs.steam.override {
+        # skip "processing vulkan shaders", steam breaks big nvidia caches (steam-for-linux#13622)
+        extraArgs = "+bShaderAllowReplayOnNVIDIA 0";
+
         extraEnv = {
-          # xwayland runs at 2x, so double the normal 36
+          # double the normal 36, xwayland runs at 2x
           XCURSOR_SIZE = 72;
 
-          # stop steam pausing shader workers over jay's fake io wait
+          # keep shader workers running despite jay's fake io wait
           FOSSILIZE_DISABLE_RATE_LIMITER = 1;
         };
       };
@@ -23,6 +26,14 @@
         (pkgs.writeShellScriptBin "game-wayland" ''
           export PROTON_ENABLE_WAYLAND=1
           export XCURSOR_SIZE=36
+
+          # give each game its own 16 GiB shader cache, away from steam's broken one
+          cache="$HOME/.cache/nvidia-steam/$SteamAppId"
+          mkdir -p "$cache"
+          export __GL_SHADER_DISK_CACHE_PATH="$cache"
+          export __GL_SHADER_DISK_CACHE_SIZE=$((16 * 1024 ** 3))
+          export __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1
+
           exec gamemoderun "$@"
         '')
       ];
