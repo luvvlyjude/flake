@@ -19,17 +19,21 @@
         gpu_mem=16
       '';
 
-      kernel = pkgs.linux.override {
+      kernel = pkgs.linux_latest.override {
         defconfig = "bcm2835_defconfig";
         autoModules = false;
         structuredExtraConfig =
           lib.genAttrs [
             "MEDIA_SUPPORT"
+            "WIRELESS"
             "WLAN"
             "BT"
             "STAGING"
             "INFINIBAND"
             "KGDB"
+            "BPF_LSM"
+            "DEBUG_INFO_BTF"
+            "DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT"
           ] (_: lib.mkForce lib.kernel.no)
           // lib.genAttrs [
             # all four cores, the defconfig also targets the single core Pi 1
@@ -40,6 +44,12 @@
             "AUTOFS_FS"
             "CRYPTO_USER_API_HASH"
             "BLK_DEV_LOOP"
+            "SECURITY"
+            "SECURITY_LANDLOCK"
+            "SECURITY_YAMA"
+            # speed over size and build time
+            "CC_OPTIMIZE_FOR_PERFORMANCE"
+            "DEBUG_INFO_NONE"
           ] (_: lib.mkForce lib.kernel.yes)
           // lib.genAttrs [
             # firewall
@@ -55,6 +65,16 @@
             "IP6_NF_IPTABLES"
             "IP6_NF_MATCH_RPFILTER"
             "IP6_NF_TARGET_REJECT"
+            # tailscale
+            "TUN"
+            "NFT_NAT"
+            "NFT_MASQ"
+            "NFT_CT"
+            "NETFILTER_XT_MARK"
+            "NETFILTER_XT_CONNMARK"
+            "NETFILTER_XT_TARGET_MASQUERADE"
+            # default network queue
+            "NET_SCH_FQ_CODEL"
           ] (_: lib.kernel.module);
       };
     in
@@ -81,6 +101,9 @@
       };
 
       fileSystems."/".options = [ "noatime" ];
+
+      # reboot if the pi freezes
+      systemd.settings.Manager.RuntimeWatchdogSec = "30s";
 
       sdImage = {
         populateFirmwareCommands = ''
