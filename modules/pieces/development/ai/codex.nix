@@ -30,6 +30,7 @@
             daemon_auto_start = false;
             memories = true;
           };
+          model_reasoning_effort = "medium";
           project_doc_fallback_filenames = [ "CLAUDE.md" ];
 
           tui.status_line = [

@@ -48,6 +48,7 @@
         settings = {
           awaySummaryEnabled = false;
           disableClaudeAiConnectors = true;
+          effortLevel = "medium";
           permissions = {
             # nono is the guard
             defaultMode = "bypassPermissions";
