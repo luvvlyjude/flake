@@ -17,5 +17,6 @@
 
   flake.homeModules.default = { osConfig, ... }: {
     home.stateVersion = osConfig.system.stateVersion;
+    manual.manpages.enable = false;
   };
 }
