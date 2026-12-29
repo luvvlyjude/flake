@@ -10,6 +10,7 @@
       self.nixosModules.luvvlyPiHardware
       self.nixosModules.core
       self.nixosModules.impermanence
+      self.nixosModules.piLeds
     ];
   };
 }
