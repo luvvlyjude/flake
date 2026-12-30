@@ -80,6 +80,7 @@
         kernelParams = [
           "console=tty0"
           "cpufreq.default_governor=performance"
+          "panic=10"
         ];
         initrd = {
           includeDefaultModules = false;
