@@ -14,6 +14,11 @@
 
         journald.settings.Journal.SystemMaxUse = "50M";
         lvm.enable = false;
+        userborn = {
+          enable = true;
+          # Keep allocated IDs across boots with a tmpfs root.
+          passwordFilesLocation = "/var/lib/nixos";
+        };
       };
 
       security.sudo.wheelNeedsPassword = false;
@@ -40,6 +45,10 @@
       };
 
       fonts.fontconfig.enable = false;
-      system.disableInstallerTools = true;
+      system = {
+        disableInstallerTools = true;
+        etc.overlay.enable = true;
+        nixos-init.enable = true;
+      };
     };
 }
