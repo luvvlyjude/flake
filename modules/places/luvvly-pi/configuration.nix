@@ -37,16 +37,9 @@
         bcache.enable = false;
 
         tmp.useTmpfs = true;
-
-        kernel.sysctl = {
-          "vm.swappiness" = 180;
-          "vm.page-cluster" = 0;
-        };
       };
 
       fonts.fontconfig.enable = false;
       system.disableInstallerTools = true;
-
-      zramSwap.enable = true;
     };
 }

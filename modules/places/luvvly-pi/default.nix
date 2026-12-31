@@ -11,6 +11,7 @@
       self.nixosModules.core
       self.nixosModules.impermanence
       self.nixosModules.piLeds
+      self.nixosModules.zram
     ];
   };
 }
