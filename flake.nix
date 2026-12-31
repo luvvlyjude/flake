@@ -60,7 +60,7 @@
     import-tree.url = "github:denful/import-tree";
 
     jay = {
-      url = "github:mahkoh/jay";
+      url = "github:luvvlyjude/jay";
       inputs = {
         nixpkgs.follows = "nixpkgs";
         crane.follows = "crane";

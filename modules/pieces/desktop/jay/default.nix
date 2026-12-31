@@ -1,4 +1,4 @@
-{ inputs, self, ... }:
+{ inputs, ... }:
 {
   flake.nixosModules.jay = {
     imports = [ inputs.jay.nixosModules.default ];
@@ -20,18 +20,9 @@
   };
 
   # settings are added to this module from the files next to this one
-  flake.homeModules.jay =
-    { pkgs, ... }:
-    {
-      imports = [ inputs.jay.homeManagerModules.default ];
+  flake.homeModules.jay = {
+    imports = [ inputs.jay.homeManagerModules.default ];
 
-      wayland.windowManager.jay.enable = true;
-
-      xdg.desktopEntries.jay-control-center = {
-        name = "Jay Control Center";
-        exec = "jay control-center";
-        icon = self.lib.iconPath pkgs.luvvly-assets "jay-logo";
-        categories = [ "Settings" ];
-      };
-    };
+    wayland.windowManager.jay.enable = true;
+  };
 }
