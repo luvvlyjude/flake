@@ -24,12 +24,47 @@
         autoModules = false;
         structuredExtraConfig =
           lib.genAttrs [
+            # Otherwise the Pi 1 support makes the kernel target ARMv6K.
+            "ARCH_MULTI_V6"
+            "BCMGENET"
+            "BCM2711_THERMAL"
+            "DRM_V3D"
+            "HW_RANDOM_IPROC_RNG200"
+            "USB_LAN78XX"
+            "USB_GADGET"
+            "USB_OTG"
+            "INPUT_MOUSE"
+            "INPUT_JOYSTICK"
             "MEDIA_SUPPORT"
             "WIRELESS"
             "WLAN"
             "BT"
             "STAGING"
             "INFINIBAND"
+            "XEN"
+            "NVME_TARGET"
+            "NFS_FS"
+            "NFSD"
+            "F2FS_FS"
+            "ISO9660_FS"
+            "UDF_FS"
+
+            "MODULE_COMPRESS_XZ"
+            "ZRAM_BACKEND_842"
+            "ZRAM_BACKEND_LZ4HC"
+            "ZRAM_BACKEND_DEFLATE"
+            "ZRAM_BACKEND_LZO"
+            "ZRAM_WRITEBACK"
+            "ZRAM_MULTI_COMP"
+
+            # All three keep per-page metadata on 32-bit ARM.
+            "MEM_ALLOC_PROFILING"
+            "IDLE_PAGE_TRACKING"
+            "DAMON"
+            "FTRACE"
+            "DYNAMIC_DEBUG"
+            "PM_DEBUG"
+            "KFENCE"
             "KGDB"
             "BPF_LSM"
             "DEBUG_INFO_BTF"
@@ -39,7 +74,12 @@
             "SMP"
             "NEON"
             "KERNEL_MODE_NEON"
+            "USB_DWC2_HOST"
+            "MODULE_COMPRESS_ZSTD"
             "AUTOFS_FS"
+            "MISC_FILESYSTEMS"
+            "EROFS_FS"
+            "OVERLAY_FS"
             "CRYPTO_USER_API_HASH"
             "BLK_DEV_LOOP"
             "SECURITY"
@@ -69,7 +109,10 @@
             "NETFILTER_XT_CONNMARK"
             "NETFILTER_XT_TARGET_MASQUERADE"
             "NET_SCH_FQ_CODEL"
-          ] (_: lib.kernel.module);
+          ] (_: lib.kernel.module)
+          // {
+            LOG_BUF_SHIFT = lib.mkForce (lib.kernel.freeform "18");
+          };
       };
     in
     {
@@ -84,16 +127,24 @@
         ];
         initrd = {
           includeDefaultModules = false;
-          systemd.tpm2.enable = false;
+          compressorArgs = [ "-19" ];
+          systemd = {
+            tpm2.enable = false;
+            fido2.enable = false;
+          };
         };
 
         loader = {
+          timeout = 1;
           grub.enable = false;
           generic-extlinux-compatible.enable = true;
         };
       };
 
-      hardware.enableAllHardware = lib.mkForce false;
+      hardware = {
+        enableAllHardware = lib.mkForce false;
+        deviceTree.filter = "bcm2836-rpi-2-b.dtb";
+      };
 
       fileSystems = {
         "/" = lib.mkForce {
