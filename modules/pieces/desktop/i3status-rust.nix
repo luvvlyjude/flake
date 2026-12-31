@@ -1,4 +1,20 @@
 {
+  # TODO: drop once greshake/i3status-rust#2365 is in nixpkgs
+  flake.overlays.i3status-rust = final: prev: {
+    i3status-rust = prev.i3status-rust.overrideAttrs (old: {
+      src = final.fetchFromGitHub {
+        owner = "luvvlyjude";
+        repo = "i3status-rust";
+        rev = "3c7076a7f4e6c8890f988afe7019458453dd5eb5";
+        hash = "sha256-fRlL56+2ZuMhe5U6eAf+eOyevmKWaZew/NtJH0E5ltc=";
+      };
+      cargoHash = "sha256-F2kuD4kDd1KnaJ6uXOZDvg2QOYtz2LXP5SQfRLcZRnc=";
+      buildInputs = old.buildInputs ++ [ final.aws-lc ];
+      # finds libnvidia-ml
+      postFixup = "patchelf --add-rpath /run/opengl-driver/lib $out/bin/i3status-rs\n" + old.postFixup;
+    });
+  };
+
   flake.homeModules.i3statusRust =
     {
       lib,
