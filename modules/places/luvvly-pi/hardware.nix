@@ -179,7 +179,20 @@
         };
       };
 
-      systemd.settings.Manager.RuntimeWatchdogSec = "30s";
+      systemd = {
+        settings.Manager.RuntimeWatchdogSec = "30s";
+
+        network.links."10-ethernet" = {
+          matchConfig.Driver = "smsc95xx";
+          linkConfig = {
+            NamePolicy = "keep kernel database onboard slot path";
+            AlternativeNamesPolicy = "database onboard slot path mac";
+            MACAddressPolicy = "persistent";
+            # 64K packets make everything else wait 5 ms at 100 Mb/s
+            GenericSegmentOffloadMaxBytes = 8192;
+          };
+        };
+      };
 
       sdImage = {
         expandOnBoot = false;
